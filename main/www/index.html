@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Oclean Firmware</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -14,11 +15,13 @@
 <nav>
   <button data-tab="dash" class="active">Dashboard</button>
   <button data-tab="brush">Brush</button>
+  <button data-tab="brush-config">Brush Config</button>
   <button data-tab="settings">Settings</button>
   <button data-tab="files">Files</button>
   <button data-tab="firmware">Firmware</button>
   <button data-tab="logs">Logs</button>
 </nav>
+<p id="tabMessage" role="status" hidden></p>
 
 <section id="login" class="tab">
   <h2>Log in</h2>
@@ -40,33 +43,49 @@
 </section>
 
 <section id="brush" class="tab">
-  <h2>Brush <small>(acts like the button and swipes on the handle)</small></h2>
+  <h2>Brush <small>(remote control)</small></h2>
   <form id="brushForm">
     <div class="row">
-      <button type="button" id="brushStart">Start brushing</button>
+      <button type="button" id="brushStart" disabled>Start brushing</button>
       <button type="button" id="brushStop" class="ghost">Stop</button>
       <span id="brushState"></span>
     </div>
-    <label>Mode
-      <select name="mode">
-        <option value="5">Mode 5 (intensity 1–5, 2×150 s)</option>
-        <option value="1">Mode 1 (120 s)</option>
-        <option value="2">Mode 2 (180 s)</option>
-        <option value="3">Mode 3 (120 s, gentle)</option>
-        <option value="4">Mode 4 (150 s)</option>
-        <option value="0">App profile</option>
-      </select>
-    </label>
-    <label>Intensity (mode 5) <input name="strength" type="number" min="1" max="5" value="3"></label>
-    <div class="row"><button type="submit">Apply</button><span id="brushMsg"></span></div>
+    <fieldset id="brushOptions" hidden disabled>
+      <label>Mode
+        <select name="mode">
+          <option value="5">Mode 5 (intensity 1–5, 2×150 s)</option>
+          <option value="1">Mode 1 (120 s)</option>
+          <option value="2">Mode 2 (180 s)</option>
+          <option value="3">Mode 3 (120 s, gentle)</option>
+          <option value="4">Mode 4 (150 s)</option>
+          <option value="0">App profile</option>
+        </select>
+      </label>
+      <label>Intensity (mode 5) <input name="strength" type="number" min="1" max="5" value="3"></label>
+      <div><button type="submit">Apply</button></div>
+    </fieldset>
+    <span id="brushMsg" role="status"></span>
   </form>
   <h2>Diagnostics</h2>
   <div id="diag" class="grid"></div>
 </section>
 
+<section id="brush-config" class="tab">
+  <h2>Brush Config</h2>
+  <form id="brushConfigForm">
+    <label class="chk"><input type="checkbox" name="quick_start" aria-describedby="quickHint" disabled> One-press start</label>
+    <small id="quickHint">One short press starts Intensive at level 5. Turn this off to choose a mode and intensity on the handle.</small>
+    <div class="row">
+      <button type="submit" disabled>Save</button>
+      <span id="quickMsg" role="status"></span>
+    </div>
+  </form>
+</section>
+
 <section id="settings" class="tab">
-  <h2>MQTT / Home Assistant</h2>
+  <h2>Settings</h2>
   <form id="cfgForm">
+    <h3>MQTT / Home Assistant</h3>
     <label>MQTT enabled <input type="checkbox" name="mqtt_enabled"></label>
     <label>Broker host <input name="mqtt_host" placeholder="192.168.1.10"></label>
     <label>Port <input name="mqtt_port" type="number" value="1883"></label>

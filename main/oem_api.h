@@ -40,6 +40,7 @@ void    oem_ui_page_back(void);
 // ===================================================================================
 void    oem_app_boot(int wake_cause);             // 0x4201cc40 up to the event loop
 void    oem_app_handle(uint32_t event_bits);      // one pass of the 0x4201cc40 loop body
+void    oem_set_quick_start(bool enabled);
 void    oem_button_push(uint8_t code);            // called by the button driver before posting OEM_EV_BUTTON
                                                   // code: 0 short, 1 = 2 s, 2 = 3 s, 3 = 5 s, 4 = 8 s
 // idle timer ("sleep monitoring")
@@ -65,7 +66,8 @@ void    oem_factory_reset(void);                  // 0x4201c6b8 (UI event 0x200 
 void    oem_leave_show_mode(void);                // 0x4201a9a0
 // Custom additions: commands from the web UI / MQTT / BLE. Thread-safe; they queue
 // the command and post OEM_EV_REMOTE, the main task executes it.
-void    oem_remote_brushing(bool on);             // like a short press that starts / stops a session
+void    oem_remote_brushing(bool on);             // start the selected profile, resume or stop
+void    oem_remote_quick_start(void);
 void    oem_remote_mode(uint8_t mode);            // 0..5
 void    oem_remote_strength(uint8_t level);       // 1..5
 void    oem_net_activity(void);                   // a client is using the web UI / BLE: keep the brush up
@@ -139,7 +141,7 @@ void    oem_touch_irq(bool enable);               // 0x4200cc58 add / remove the
 void    oem_touch_step(void);                     // 0x4201b458: one state-machine step per RDY edge
 void    oem_touch_tick_10ms(void);                // periodic housekeeping (3 s reseed), if needed
 void    oem_gesture_end(void);                    // 0x42025afc, UI task on OEM_UIEV_GESTURE
-void    oem_button_init(void);
+void    oem_button_init(int wake_cause);
 void    oem_pressure_init(void);
 void    oem_pressure_start(void);                 // start sampling (brush_notify_task_start_sensor)
 void    oem_pressure_stop(void);

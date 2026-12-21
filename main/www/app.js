@@ -19,7 +19,9 @@ async function api(url, opts = {}){
 const postJson = (url, body) => api(url, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
 function showLogin(){
   if (LOCKED) return;
-  LOCKED = true; logStop();
+  LOCKED = true;
+  tabs[activeTab]?.close?.();
+  $("#tabMessage").hidden = true;
   $("nav").hidden = true;
   $$(".tab").forEach(t => t.classList.toggle("active", t.id === "login"));
   $("#conn").textContent = "locked"; $("#conn").className = "pill";
@@ -33,11 +35,11 @@ $("#loginForm").onsubmit = async (e) => {
   catch(_){ msg.textContent = "wrong password"; return; }   // not ASCII: cannot be the password
   msg.textContent = "checking…";
   try {
-    const r = await fetch("/api/config", {headers:{Authorization:auth}, cache:"no-store"});
+    const r = await fetch("/api/status?view=compact", {headers:{Authorization:auth}, cache:"no-store"});
     if (r.ok){
       // Right password; but a browser that does not keep the cookie (this page inside
       // another site's frame, or cookies blocked) would come straight back here.
-      if ((await fetch("/api/status", {cache:"no-store"})).status === 401){
+      if ((await fetch("/api/status?view=compact", {cache:"no-store"})).status === 401){
         msg.textContent = "password accepted, but this browser did not keep the login: open the brush in a tab of its own, by its IP address";
         return;
       }
@@ -46,14 +48,6 @@ $("#loginForm").onsubmit = async (e) => {
     msg.textContent = r.status === 401 ? "wrong password" : "failed: " + r.status;
   } catch(_){ msg.textContent = "the brush did not answer"; }
 };
-
-// ---- tabs ----
-$$("nav button").forEach(b => b.onclick = () => {
-  $$("nav button").forEach(x => x.classList.toggle("active", x === b));
-  $$(".tab").forEach(t => t.classList.toggle("active", t.id === b.dataset.tab));
-  if (b.dataset.tab === "files") parts();
-  if (b.dataset.tab === "logs") logStart(); else logStop();
-});
 
 // ---- dashboard / metrics ----
 const LABELS = {
@@ -79,334 +73,120 @@ function fmt(k, v){
   if (k==="cpu_temp" && typeof v==="number") return v.toFixed(1);
   return v;
 }
-let otaBusy = false;   // a firmware upload is in flight: the server can't answer anything else
-let PROJECT = null;    // project name of the running firmware, once known
-async function refresh(){
-  if (otaBusy || LOCKED) return;
-  try{
-    const r = await api("/api/status"); const j = await r.json();
-    PROJECT = j.project ?? null;
-    $("#conn").textContent = (j.wifi_connected?"Wi-Fi":"AP") + (j.mqtt_connected?" · MQTT":"") + (j.ble_connected?" · BLE":"") + (j.safe_mode?" · SAFE MODE":"") + (j.oem_pictures?"":" · no OEM pictures");
-    renderDiag(j);
-    $("#conn").className = "pill " + ((j.wifi_connected&&j.mqtt_connected)?"ok":(j.wifi_connected?"":"bad"));
-    $("#fwVer").value = j.metrics.app_version ?? "";
-    const g = $("#metrics"); g.innerHTML = "";
-    for (const [k,v] of Object.entries(j.metrics)){
-      const unit = UNITS[k] ? `<span class="u">${UNITS[k]==="B"||["KB","MB"].some(x=>String(fmt(k,v)).includes(x))?"":UNITS[k]}</span>`:"";
-      const d = document.createElement("div"); d.className="metric";
-      d.innerHTML = `<div class="k">${LABELS[k]||k}</div><div class="v">${fmt(k,v)}${k in UNITS && !String(fmt(k,v)).match(/[A-Za-z]$/)?' <span class="u">'+UNITS[k]+'</span>':''}</div>`;
-      g.appendChild(d);
-    }
-  }catch(e){ if (!LOCKED){ $("#conn").textContent="offline"; $("#conn").className="pill bad"; } }
-}
-setInterval(refresh, 5000); refresh();
 
-// ---- brush tab ----
-function renderDiag(j){
-  const m = j.metrics, d = j.diag || {};
-  const st = m.brushing==="ON" ? `brushing ${m.session_secs}/${m.session_total} s` : m.paused==="ON" ? "paused" : m.asleep==="ON" ? "screen off" : `idle (screen ${m.screen})`;
-  $("#brushState").textContent = st + ` · mode ${m.mode} · intensity ${m.strength}`;
-  const rows = {
-    "Touch state": d.touch_state + (d.touch_state===5?" (running)":""), "Touch X/Y": `${d.touch_x} / ${d.touch_y}`,
-    "Force sensor": d.force_available ? "ok" : "unavailable", "Force raw / base": `${d.force_raw} / ${d.force_base}`,
-    "Force coef": d.force_coef, "Pressure": m.pressure, "Motor state": d.motor_state, "Gear": d.gear,
-    "Battery fault": d.batt_fault ? "yes" : "no", "OTA flag": d.ota ? "set" : "clear", "Screen": m.screen,
-    "Battery raw": `${d.batt_raw_mv} <span class="u">mV</span>`,
-    "Charger input": d.charger_present == null ? "unknown" : d.charger_present ? "present" : "absent",
-    "Charge pin": d.charge_blocked == null ? "unknown" : d.charge_blocked ? (d.thermal_cut ? "blocked (hot)" : "blocked") : "allowed",
-    "Thermal cut-off": d.thermal_cut ? "latched" : "no", "Alive edges": d.alive_edges,
-    "CPU scaling": `APB lock ${d.pm_apb_lock ? "held" : "free"}, CPU locks ${d.pm_cpu_locks}`,
-  };
-  const g = $("#diag"); g.innerHTML = "";
-  for (const [k,v] of Object.entries(rows)){
-    const e = document.createElement("div"); e.className="metric";
-    e.innerHTML = `<div class="k">${k}</div><div class="v">${v}</div>`; g.appendChild(e);
+function renderMetrics(j){
+  const g = $("#metrics"); g.innerHTML = "";
+  for (const [k,v] of Object.entries(j.metrics)){
+    const unit = UNITS[k] ? `<span class="u">${UNITS[k]==="B"||["KB","MB"].some(x=>String(fmt(k,v)).includes(x))?"":UNITS[k]}</span>`:"";
+    const d = document.createElement("div"); d.className="metric";
+    d.innerHTML = `<div class="k">${LABELS[k]||k}</div><div class="v">${fmt(k,v)}${k in UNITS && !String(fmt(k,v)).match(/[A-Za-z]$/)?' <span class="u">'+UNITS[k]+'</span>':''}</div>`;
+    g.appendChild(d);
   }
 }
-async function brushCmd(body){
-  $("#brushMsg").textContent = "sending…";
-  try { const r = await postJson("/api/brush", body);
-    $("#brushMsg").textContent = r.ok ? "sent ✓" : "failed: " + r.status; }
-  catch(e){ $("#brushMsg").textContent = "failed"; }
-  setTimeout(refresh, 800);
-}
-$("#brushStart").onclick = () => brushCmd({brushing:true});
-$("#brushStop").onclick = () => brushCmd({brushing:false});
-$("#brushForm").onsubmit = (e) => { e.preventDefault(); const f = e.target;
-  brushCmd({mode:Number(f.elements.mode.value), strength:Number(f.elements.strength.value)}); };
 
-// ---- settings ----
-// POSIX TZ string of this browser's time zone, e.g. "<+01>-1<+02>,M3.5.0,M10.5.0/3"
-// (the brush has no zone database, so a name like Europe/Berlin is of no use to it).
-// The offsets and this year's two clock changes are read from Date; a change is taken
-// to fall on the n-th, or the last, such weekday of its month every year, which is how
-// nearly every zone defines it.
-function browserTz(){
-  const y = new Date().getFullYear(), H = 3600e3, M = 60e3;
-  const off = t => -new Date(t).getTimezoneOffset();                  // minutes east of UTC
-  const p2 = n => String(n).padStart(2, "0");
-  const hm = m => (m < 0 ? "-" : "") + Math.floor(Math.abs(m) / 60) + (m % 60 ? ":" + p2(Math.abs(m) % 60) : "");
-  const name = m => "<" + (m < 0 ? "-" : "+") + p2(Math.floor(Math.abs(m) / 60)) + (m % 60 ? p2(Math.abs(m) % 60) : "") + ">";
-  const zone = m => name(m) + hm(-m);                                 // POSIX counts the offset westwards
-  const ch = [];                                                      // [instant, minutes east before, after]
-  for (let t = Date.UTC(y, 0, 1); t < Date.UTC(y + 1, 0, 1); t += H){
-    if (off(t) === off(t + H)) continue;
-    let a = t, b = t + H;                                             // narrow it down to the minute
-    while (b - a > M){ const m = a + Math.floor((b - a) / (2 * M)) * M; if (off(m) === off(a)) a = m; else b = m; }
-    ch.push([b, off(a), off(b)]);
-  }
-  if (ch.length !== 2 || ch[0][1] !== ch[1][2]){                      // no daylight saving time
-    const now = off(Date.now()); return now ? zone(now) : "UTC0";
-  }
-  const [dst, std] = ch[0][2] > ch[0][1] ? ch : [ch[1], ch[0]];       // the change to summer time, and the one back
-  const rule = ([t, before]) => {
-    const d = new Date(t + before * M);                               // the wall clock at the change, read with getUTC*
-    const last = d.getUTCDate() + 7 > new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
-    const min = d.getUTCHours() * 60 + d.getUTCMinutes();
-    return `M${d.getUTCMonth() + 1}.${last ? 5 : Math.ceil(d.getUTCDate() / 7)}.${d.getUTCDay()}` + (min === 120 ? "" : "/" + hm(min));
-  };
-  return zone(dst[1]) + name(dst[2]) + (dst[2] - dst[1] === 60 ? "" : hm(-dst[2])) + "," + rule(dst) + "," + rule(std);
+// ---- brush configuration ----
+const quickForm = $("#brushConfigForm"), quickInput = quickForm.elements.quick_start;
+const quickSave = $("button", quickForm), quickMsg = $("#quickMsg");
+let quickStart, saving = false, saveRevision = 0;
+function setQuickStart(value){
+  quickStart = quickInput.checked = value;
+  quickInput.disabled = quickSave.disabled = false;
+  if (activeTab === "brush" && statusData) tabs.brush?.render(statusData);
 }
-function tzFromBrowser(){
-  $("#cfgForm").elements.tz.value = browserTz();
-  $("#tzMsg").textContent = "from this browser — Save to apply";
-}
-$("#tzBtn").onclick = tzFromBrowser;
-let PASS_SET = false, CFG_SSID = "", SAFE = false;   // as loaded: a web password exists, the saved network, safe mode
-function webPassHint(set){
-  PASS_SET = !!set;
-  $("#cfgForm").elements.web_pass.placeholder = set ? "(unchanged)" : "(none set: the web UI is open)";
-  $("#wifiNeedsPass").hidden = PASS_SET;
-  $("#wifiNeedsPass").textContent = SAFE
-    ? "Safe mode: firmware update only. A first web UI password, and with it a network, can be set only once the brush runs normally: Reboot, then set both over the setup AP."
-    : "The brush joins its Wi-Fi network only once a web UI password is set: set one below, in the same save as the network.";
-}
-// Save stays disabled until this has worked: saving the form as the page first shows it
-// would write its blank fields, an empty Wi-Fi name among them.
-async function loadCfg(){
-  const c = await (await api("/api/config")).json();
-  const f = $("#cfgForm");
-  for (const [k,v] of Object.entries(c)){
-    const el = f.elements[k]; if (!el) continue;
-    if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
-    if (el.tagName === "SELECT") el.value = String(v ?? 0);
-  }
-  SAFE = !!c.safe_mode;
-  webPassHint(c.web_pass_set);
-  CFG_SSID = c.wifi_ssid ?? "";
-  // No network or no web password yet (then the brush is on its setup AP): Settings is
-  // what this visit is for. Not in safe mode, which is for a firmware update.
-  if ((!CFG_SSID || !PASS_SET) && !LOCKED && !SAFE) $('nav button[data-tab="settings"]').click();
-  // A brush that was never given a time zone runs on UTC: offer the browser's.
-  if (c.tz === "UTC0" && browserTz() !== "UTC0") tzFromBrowser();
-  $("#saveBtn").disabled = false;
-}
-const SECRETS = ["mqtt_pass", "wifi_pass", "web_pass"];   // blank = unchanged, cleared after Save
-$("#cfgForm").onsubmit = async (e) => {
+quickInput.onchange = () => { quickMsg.textContent = ""; };
+quickForm.onsubmit = async e => {
   e.preventDefault();
-  const f = e.target, body = {};
-  for (const el of f.elements){
-    if (!el.name) continue;
-    if (el.type === "checkbox") body[el.name] = el.checked;
-    else if (el.type === "number" || el.tagName === "SELECT") body[el.name] = Number(el.value);
-    else if (el.value !== "" || !SECRETS.includes(el.name)) body[el.name] = el.value;
-  }
-  if (SAFE && !PASS_SET && (body.web_pass || (body.wifi_ssid && body.wifi_ssid !== CFG_SSID))){
-    $("#saveMsg").textContent = "safe mode takes no first web UI password and no new network without one: Reboot, then set them over the setup AP";
-    return;
-  }
-  // As the brush rules: no new network without a web password (one set in this save counts).
-  // A Wi-Fi password typed again for the same network is left to the brush, which can tell.
-  if (!PASS_SET && !body.web_pass && body.wifi_ssid && body.wifi_ssid !== CFG_SSID){
-    $("#saveMsg").textContent = "set a web UI password first: the brush joins no Wi-Fi network without one";
-    f.elements.web_pass.focus();
-    return;
-  }
-  $("#saveMsg").textContent = "saving…";
-  let r;
-  try { r = await postJson("/api/config", body); } catch(_){ $("#saveMsg").textContent = "save failed"; return; }
-  if (!r.ok){ $("#saveMsg").textContent = "save failed: " + (await r.text() || r.status); return; }
-  const j = await r.json();
-  $("#saveMsg").textContent = !j.saved ? "save failed"
-    : !PASS_SET && j.web_pass_set && body.wifi_ssid ? `saved ✓ — the brush now joins ${body.wifi_ssid}: find it there`
-    : "saved ✓ (applied live)";
-  SECRETS.forEach(n => f.elements[n].value = "");
-  webPassHint(j.web_pass_set);
-  if (j.saved) CFG_SSID = body.wifi_ssid ?? CFG_SSID;
-  if (j.tz !== undefined){   // the zone in effect: the brush keeps the old one if it is given no POSIX TZ string
-    $("#tzMsg").textContent = j.tz === body.tz ? "" : "not a POSIX TZ string — kept the previous zone";
-    f.elements["tz"].value = j.tz;
-  }
-};
-$("#rebootBtn").onclick = async () => { if(confirm("Reboot device?")){ try { await postJson("/api/reboot", {}); } catch(_){} $("#saveMsg").textContent="rebooting…"; } };
-function loadCfgRetry(){
-  loadCfg().then(() => { if ($("#saveMsg").textContent.startsWith("could not")) $("#saveMsg").textContent = ""; })
-    .catch(() => {
-      if (LOCKED) return;                   // a 401: the login view took over
-      $("#saveMsg").textContent = "could not load the settings — retrying…";
-      setTimeout(loadCfgRetry, otaBusy ? 10000 : 3000);
-    });
-}
-loadCfgRetry();
-
-// ---- firmware update ----
-// Describe an image from its head: the ESP image magic, the ESP-IDF app
-// descriptor (project / version) if it has one, and whether it is a merged
-// full-flash image (partition table at 0x8000) rather than an app image.
-async function inspectImage(f){
-  const b = new Uint8Array(await f.slice(0, 0x8022).arrayBuffer());
-  const str = (o, n) => new TextDecoder().decode(b.subarray(o, o + n)).split("\0")[0];
-  const desc = b.length >= 288 && b[32] === 0x32 && b[33] === 0x54 && b[34] === 0xCD && b[35] === 0xAB;
-  return {
-    esp: b[0] === 0xE9,
-    merged: b.length >= 0x8022 && b[0x8000] === 0xAA && b[0x8001] === 0x50 && b[0x8020] === 0xAA && b[0x8021] === 0x50,
-    project: desc ? str(80, 32) : null,
-    version: desc ? str(48, 32) : null,
-  };
-}
-$("#otaForm").onsubmit = async (e) => {
-  e.preventDefault();
-  const f = $("#otaFile").files[0], msg = $("#otaMsg"), bar = $("#otaBar"), btn = e.target.querySelector("button");
-  if (!f) { msg.textContent = "choose a firmware image first"; return; }
-  if (dumping) { msg.textContent = "wait for the partition copy (Files tab) to finish"; return; }
-  let im;
-  try { im = await inspectImage(f); }
-  catch (_) { msg.textContent = "could not read that file — select it again"; return; }
-  let note = "";
-  if (!im.esp) note = "This does not look like an ESP firmware image; the device will reject it.";
-  else if (im.merged) note = "This looks like a merged full-flash image (bootloader + partition table + app). It cannot boot from an update slot: choose the app image instead.";
-  else if (PROJECT !== null && im.project !== PROJECT) note = "This is not a build of the running firmware, so it is installed without automatic rollback: if it does not work, the device has to be reflashed over UART.";
-  const what = im.project === null ? "no ESP-IDF app descriptor" : `${im.project} ${im.version}`;
-  if (!confirm(`Flash ${f.name} (${human(f.size)}, ${what}) and reboot?` + (note ? "\n\n" + note : ""))) return;
-  const fail = (text) => { msg.textContent = text; otaBusy = false; btn.disabled = false; bar.hidden = true; };
-  const x = new XMLHttpRequest();
-  x.open("POST", "/api/ota");
-  x.setRequestHeader("Content-Type", "application/octet-stream");
-  x.upload.onprogress = (ev) => {
-    if (!ev.lengthComputable) return;
-    bar.value = 100 * ev.loaded / ev.total;
-    msg.textContent = ev.loaded < ev.total ? `uploading… ${Math.round(bar.value)}%` : "verifying…";
-  };
-  x.onerror = () => fail("upload failed (connection lost)");
-  x.onload = () => {
-    if (x.status === 401) { fail("password required"); showLogin(); return; }
-    if (x.status !== 200) { fail("failed: " + (x.responseText || x.status)); return; }
-    let rollback = true; try { rollback = JSON.parse(x.responseText).rollback !== false; } catch(_){}
-    msg.textContent = "flashed ✓ — rebooting…" + (rollback ? "" : " (kept without automatic rollback)");
-    bar.hidden = true;
-    $("#conn").textContent = "rebooting…"; $("#conn").className = "pill";
-    // Reload once the new firmware answers, to pick up its copy of this page (a 401
-    // answers too: a firmware that wants the password, the login view follows).
-    // Other firmware may never answer here, so stop asking after two minutes.
-    let tries = 40;
-    const t = setInterval(async () => {
-      try { const r = await fetch("/api/status", {cache:"no-store"});
-        if (r.ok || r.status === 401) { clearInterval(t); location.reload(); return; } } catch(_){}
-      if (--tries <= 0) { clearInterval(t); msg.textContent = "flashed ✓ — the device has not come back with this web UI"; }
-    }, 3000);
-  };
-  otaBusy = true; btn.disabled = true; bar.hidden = false; bar.value = 0; msg.textContent = "uploading…";
-  x.send(f);
-};
-
-// ---- files: read-only copies of the flash regions (/api/parts, /api/res) ----
-function human(n){ if(n>=1048576) return (n/1048576).toFixed(1)+" MB"; if(n>=1024) return (n/1024).toFixed(1)+" KB"; return n+" B"; }
-const hex = (n, w = 2) => "0x" + n.toString(16).padStart(w, "0");
-const esc = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");   // strings read from flash
-let PARTS = null, dumping = null;
-function kind(p){
-  if (p.type < 0) return "";
-  if (p.type === 0) return "app/" + (p.sub === 0 ? "factory" : p.sub >= 0x10 && p.sub < 0x20 ? "ota_" + (p.sub - 0x10) : hex(p.sub));
-  if (p.type === 1) return "data/" + (["ota", "phy", "nvs", "coredump", "nvs_keys", "efuse"][p.sub] ?? hex(p.sub));
-  return hex(p.type) + "/" + hex(p.sub);
-}
-function what(p){
-  if (p.label === "bootloader") return "second-stage bootloader";
-  if (p.label === "partition_table") return "partition table";
-  if (p.type === 0){
-    const app = p.project === "blufi_demo" ? "stock Oclean firmware " + p.version : p.project ? p.project + " " + p.version
-      : p.blank ? "blank" : "no ESP-IDF app descriptor";
-    return app + (p.running ? " · running" : "") + (p.next ? " · the next firmware update overwrites this" : "");
-  }
-  if (p.type === 1) return ["which app slot boots", "radio init data", "settings, factory and radio calibration, Wi-Fi and MQTT passwords, web UI password hash and login token"][p.sub] ?? "";
-  if (p.type === 0x40) return "OEM pictures, voice clips and brushing records";
-  return "";
-}
-function renderParts(){
-  const tb = $("#partTable tbody"); tb.innerHTML = "";
-  PARTS.regions.forEach((p, i) => {
-    const act = !p.readable ? '<span class="sub">set a web UI password to copy it</span>'
-      : `<a data-i="${i}"${dumping || otaBusy ? ' class="off"' : ""}>download</a>`;
-    tb.insertAdjacentHTML("beforeend", `<tr><td><b>${esc(p.label)}</b><span class="sub">${[kind(p), hex(p.addr, 6), esc(what(p))].filter(Boolean).join(" · ")}</span></td>
-      <td class="nowrap">${human(p.size)}</td><td>${act}</td></tr>`);
-  });
-  $$("#partTable a[data-i]").forEach(a => a.onclick = () => dump(PARTS.regions[a.dataset.i]));
-  $("#partInfo").textContent = `${human(PARTS.flash_size)} flash, flash encryption ${PARTS.encrypted ? "on (the copies are the encrypted bytes)" : "off"}.`;
-}
-async function parts(){
-  if (dumping || otaBusy) return;   // the table is up and showing the copy / the server is busy taking an update
-  try { PARTS = await (await api("/api/parts", {cache:"no-store"})).json(); renderParts(); }
-  catch(e){ $("#partTable tbody").innerHTML = '<tr><td colspan="3">cannot list the partitions</td></tr>'; }
-}
-// Fetch the region in 64 KB pieces as dump_res.py does, so the one server task stays
-// free for the dashboard in between; a piece that fails or comes back short is asked
-// for again, up to 3 times. Cancel aborts the piece in flight and any wait.
-async function dump(p){
-  if (dumping) return;
-  if (otaBusy){ $("#partMsg").textContent = "a firmware update is in progress"; return; }
-  const st = dumping = {stop: false, ac: null, wake: null}, bar = $("#partBar"), msg = $("#partMsg"), pieces = [];
-  bar.hidden = false; bar.value = 0; $("#partCancel").hidden = false; renderParts();
+  if (quickSave.disabled) return;
+  const value = quickInput.checked;
+  saving = quickInput.disabled = quickSave.disabled = true;
+  quickMsg.textContent = "Saving…";
   try {
-    for (let off = 0; off < p.size; ){
-      const n = Math.min(65536, p.size - off);
-      let buf = null, again401 = true;
-      for (let tries = 0; ; tries++){
-        let r = null;
-        const ac = st.ac = new AbortController(), t = setTimeout(() => ac.abort(), 20000);
-        try {
-          r = await fetch(`/api/res?part=${encodeURIComponent(p.label)}&off=${off}&len=${n}`, {cache:"no-store", signal:ac.signal});
-          if (r.ok){ const b = await r.arrayBuffer(); if (b.byteLength === n) buf = b; }
-        } catch(_){} finally { clearTimeout(t); }
-        if (st.stop) throw new Error("cancelled");
-        // Waited behind a Save that set a new password: the new cookie is in the jar by now (as in api()).
-        if (r && r.status === 401 && again401){ again401 = false; tries--; continue; }
-        if (r && r.status === 401) showLogin();
-        if (r && r.status >= 400 && r.status < 500) throw new Error(await r.text() || "error " + r.status);
-        if (buf) break;
-        if (tries === 3) throw new Error(`stopped at ${hex(off, 6)}: the brush stopped answering. Try again.`);
-        await new Promise(f => { st.wake = f; setTimeout(f, 1000 << tries); });
-        if (st.stop) throw new Error("cancelled");
-      }
-      pieces.push(buf); off += n;
-      bar.value = 100 * off / p.size; msg.textContent = `${p.label}: ${human(off)} of ${human(p.size)}`;
-    }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob(pieces, {type:"application/octet-stream"}));
-    a.download = `oclean-${p.label}-${hex(p.addr, 6)}.bin`;
-    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    msg.textContent = `saved ${a.download} (${human(p.size)})`;
-  } catch(e){ msg.textContent = e.message; }
-  finally { dumping = null; bar.hidden = true; $("#partCancel").hidden = true; renderParts(); }
-}
-$("#partCancel").onclick = () => { if (dumping){ dumping.stop = true; dumping.ac?.abort(); dumping.wake?.(); } };
+    const r = await postJson("/api/config", {quick_start:value});
+    if (!r.ok || !(await r.json()).saved) throw new Error();
+    setQuickStart(value);
+    quickMsg.textContent = "Saved";
+  } catch {
+    quickMsg.textContent = "Save failed. Try again.";
+  } finally {
+    saveRevision++;
+    saving = quickInput.disabled = quickSave.disabled = false;
+  }
+};
 
-// ---- device log (live tail over /api/log; the only debug channel without serial) ----
-let logCursor = 0, logTimer = null;
-async function logPoll(){
-  if (otaBusy || LOCKED) return;
-  try{
-    const r = await api("/api/log?since=" + logCursor, {cache:"no-store"});
-    const next = r.headers.get("X-Log-Cursor"); if (next !== null) logCursor = +next;
-    const t = await r.text();
-    if (t){
-      const el = $("#logBody");
-      el.textContent += t;
-      if (el.textContent.length > 240000) el.textContent = el.textContent.slice(-180000);
-      if ($("#logFollow").checked) el.scrollTop = el.scrollHeight;
+// ---- tabs ----
+const tabs = {dash:{render:renderMetrics}, "brush-config":{}};
+const scripts = {brush:"brush", settings:"settings", files:"tools", firmware:"tools", logs:"logs"};
+const retries = {};
+let activeTab = "dash", navigation = 0;
+let otaBusy = false, PROJECT = null, statusData;
+async function openTab(name){
+  if (LOCKED) return;
+  const id = ++navigation;
+  tabs[activeTab]?.close?.();
+  activeTab = name;
+  $$("nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  $$(".tab").forEach(t => t.classList.remove("active"));
+  const msg = $("#tabMessage");
+  msg.hidden = true;
+  if (!tabs[name]){
+    msg.textContent = "Loading…";
+    msg.hidden = false;
+    try {
+      const script = scripts[name];
+      const suffix = retries[script] ? "?retry=" + retries[script] : "";
+      Object.assign(tabs, await import(`/${script}.js${suffix}`));
+    } catch {
+      retries[scripts[name]] = id;
+      if (!LOCKED && id === navigation) msg.textContent = "Could not load this tab. Tap it to retry.";
+      return;
     }
-  }catch(e){}
+  }
+  if (LOCKED || id !== navigation) return;
+  msg.hidden = true;
+  $("#" + name).classList.add("active");
+  tabs[name].open?.();
+  if (statusData) tabs[name].render?.(statusData);
+  if (name === "brush" || name === "dash" || name === "brush-config" || (!statusData && name === "firmware")) refresh();
 }
-function logStart(){ if (!logTimer){ logPoll(); logTimer = setInterval(logPoll, 1500); } }
-function logStop(){ if (logTimer){ clearInterval(logTimer); logTimer = null; } }
-$("#logLevel").onchange = (e) => { postJson("/api/log", {level: e.target.value}).catch(() => {}); };
-$("#logClear").onclick = () => { $("#logBody").textContent = ""; };
+$$("nav button").forEach(b => b.onclick = () => openTab(b.dataset.tab));
+
+// ---- status ----
+let opening = true, fetching = false, queued = false;
+async function refresh(){
+  if (otaBusy || LOCKED || document.hidden) return;
+  if (fetching){ queued = true; return; }
+  const revision = saveRevision;
+  const view = opening ? "?view=open" : activeTab === "brush" ? "" :
+    activeTab === "brush-config" ? "?view=compact" : "?view=dashboard";
+  fetching = true;
+  try {
+    const r = await api("/api/status" + view, {cache:"no-store"});
+    if (!r.ok) throw new Error();
+    const j = await r.json();
+    if (LOCKED) return;
+    opening = false;
+    if (j.setup_required && !navigation) openTab("settings");
+    if (!saving && revision === saveRevision && typeof j.quick_start === "boolean" && j.quick_start !== quickStart){
+      setQuickStart(j.quick_start);
+      quickMsg.textContent = "";
+    }
+    $("#conn").textContent = (j.wifi_connected?"Wi-Fi":"AP") + (j.mqtt_connected?" · MQTT":"") + (j.ble_connected?" · BLE":"") + (j.safe_mode?" · SAFE MODE":"") + (j.oem_pictures?"":" · no OEM pictures");
+    $("#conn").className = "pill " + ((j.wifi_connected&&j.mqtt_connected)?"ok":(j.wifi_connected?"":"bad"));
+    if (j.metrics){
+      PROJECT = j.project ?? null;
+      statusData = j;
+      tabs[activeTab]?.render?.(j);
+    }
+  } catch {
+    if (!LOCKED){ $("#conn").textContent = "offline"; $("#conn").className = "pill bad"; }
+  } finally {
+    fetching = false;
+    if (queued){ queued = false; refresh(); }
+  }
+}
+function poll(){
+  if (opening || ["dash","brush","brush-config"].includes(activeTab)) refresh();
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+setInterval(poll, 5000);
+refresh();

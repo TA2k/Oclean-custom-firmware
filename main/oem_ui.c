@@ -365,6 +365,7 @@ static void clock_enter(void)                // 0x4201fc28
 
 static uint8_t mode_page(void)               // tail of 0x4201a9bc / 0x4201ac14
 {
+    if (g_oem.quick_start) return 80;
     switch (oem_mode()) {
     case 0:  return 81;
     case 1:  return 79;
@@ -511,6 +512,9 @@ static uint8_t right_of(uint8_t saved)       // 0x4201ae50 (swipe right)
     return 0xff;
 }
 
+static const uint8_t QUICK_SCREEN[] = { 180, 167, 166, 165, 0xff };
+static uint8_t s_battery_drawn;
+
 // 0x42020108: select the element list of a screen and ask for a full redraw. Ids
 // without a screen leave the current one selected.
 static void screen_switch(uint8_t id)
@@ -525,6 +529,9 @@ static void screen_switch(uint8_t id)
 
     const uint8_t *list;
     switch (id) {
+    case 80:
+        list = g_oem.quick_start ? QUICK_SCREEN : ui_screen_list(80);
+        break;
     case 81:                                 // two lists: app profile art, or the mode-5 art
         if (g_oem.profile[0] == 1 || g_oem.profile[2] == 1) list = ui_screen_list(81);
         else if (g_oem.profile[0] == 0) list = STOCK_SCR_81B;
@@ -571,7 +578,7 @@ static void page_commit(uint8_t scr, uint8_t dir)        // 0x4201af48
     oem_idle_kick();
     g_oem.now_ui = scr;
     if (is_mode_page(scr)) {
-        oem_set_mode(SCREEN_MODE[scr - 76]);
+        if (!g_oem.quick_start && !g_oem.quick_level) oem_set_mode(SCREEN_MODE[scr - 76]);
         if (g_oem.state == OEM_ST_WOKEN) oem_idle_timeout(30);
         else if (g_oem.state == OEM_ST_ENDED || g_oem.state == OEM_ST_SCORED) oem_idle_timeout(10);
     }
@@ -637,7 +644,9 @@ bool oem_ui_swipe_allowed(void)              // 0x4202860c
 static void lock_restore(void)               // 0x420284c4
 {
     uint8_t s = g_oem.saved_screen;
-    if (s == 81) {
+    if (is_mode_page(s) && (g_oem.quick_start || (s == 80 && oem_mode() != 5))) {
+        oem_show_main();
+    } else if (s == 81) {
         uint8_t sub = sub_mode_payload();
         oem_show(81, &sub, 1);
     } else if (is_mode_page(s)) {
@@ -747,7 +756,7 @@ static void status_icon(void)
 static void boot_anim_done(void)
 {
     if (g_oem.reset_flag) return;            // first boot after a reset: the last frame stays
-    if (g_oem.sys[0x0c] == 2 || g_oem.sys[0x34] != 1 || g_oem.dev_mode == 2) {
+    if (g_oem.quick_start || g_oem.sys[0x0c] == 2 || g_oem.sys[0x34] != 1 || g_oem.dev_mode == 2) {
         oem_show_main();
         oem_idle_timeout(60);
     } else {
@@ -848,6 +857,7 @@ static void blink_tick(void)
 // Swipe up (dir 1) / down (dir 2): next mode page, or intensity while brushing runs.
 static void swipe_vertical(uint8_t dir, bool lock_check)
 {
+    if ((g_oem.quick_start || g_oem.quick_level) && !paused() && g_oem.now_ui != 92 && g_oem.now_ui != 87) return;
     if (lock_check) {
         if (lock_blocks()) { lock_popup_swipe(); return; }
         if (!oem_ui_swipe_allowed()) return;
@@ -860,6 +870,7 @@ static void swipe_vertical(uint8_t dir, bool lock_check)
 
 static void swipe_horizontal(uint8_t dir)
 {
+    if (g_oem.quick_start || g_oem.quick_level) return;
     if (lock_blocks()) lock_popup_swipe();
     else if (oem_ui_swipe_allowed()) page_update(dir);
 }
@@ -1113,13 +1124,71 @@ static void draw_code(const char *c)
 
 // ---- composition (0x42023b5c) -------------------------------------------------------
 
+// Seven pixels per column, least significant bit at the top.
+static void draw_label(const uint8_t *columns, int width, int x, int y, uint16_t color)
+{
+    for (int i = 0; i < width; i++)
+        for (int j = 0; j < 7; j++)
+            if (columns[i] & (1 << j)) ui_render_fill(x + 2*i, y + 2*j, 2, 2, color);
+}
+
+static void draw_quick_battery(uint8_t pct)
+{
+    static const uint8_t DIGITS[10][5] = {
+        {0x3e,0x41,0x41,0x41,0x3e}, {0,0x42,0x7f,0x40,0},
+        {0x62,0x51,0x49,0x49,0x46}, {0x22,0x41,0x49,0x49,0x36},
+        {0x18,0x14,0x12,0x7f,0x10}, {0x27,0x45,0x45,0x45,0x39},
+        {0x3e,0x49,0x49,0x49,0x32}, {0x01,0x71,0x09,0x05,0x03},
+        {0x36,0x49,0x49,0x49,0x36}, {0x26,0x49,0x49,0x49,0x3e}
+    };
+    static const uint8_t PERCENT[] = {0x63,0x13,0x08,0x64,0x63};
+    int digits = pct == 100 ? 3 : pct >= 10 ? 2 : 1;
+    int width = 24 + 12 * digits + 10;
+    int x = (UI_W - width) / 2;
+    uint16_t color = pct <= 10 ? 0xfba0 : 0x37d6;
+    ui_render_fill(x - 3, 23, width + 6, 18, 0);
+    ui_render_fill(x, 26, 18, 12, color);
+    ui_render_fill(x + 18, 29, 2, 6, color);
+    ui_render_fill(x + 2, 28, 14, 8, 0);
+    ui_render_fill(x + 3, 29, (pct * 12 + 99) / 100, 6, color);
+    x += 24 + 12 * digits;
+    draw_label(PERCENT, sizeof PERCENT, x, 25, 0xffff);
+    for (int i = 1; i <= digits; i++, pct /= 10)
+        draw_label(DIGITS[pct % 10], 5, x - 12 * i, 25, 0xffff);
+}
+
+static void draw_quick_start(void)
+{
+    static const uint8_t START[] = {
+        0x46,0x49,0x49,0x49,0x31,0, 1,1,0x7f,1,1,0, 0x7e,9,9,9,0x7e,0,
+        0x7f,9,0x19,0x29,0x46,0, 1,1,0x7f,1,1
+    };
+    static const uint8_t INTENSIV[] = {
+        0x7f,0, 0x7f,6,0x18,0x7f,0, 1,1,0x7f,1,1,0, 0x7f,0x49,0x49,0x41,0,
+        0x7f,6,0x18,0x7f,0, 0x46,0x49,0x49,0x31,0, 0x7f,0, 0x1f,0x20,0x40,0x20,0x1f
+    };
+    const uint16_t mint = 0x37d6;
+    for (int i = 0; i < 19; i++) {
+        int h = 10 - i * 10 / 18;
+        ui_render_fill(33 + i, 55 - h, 1, 2*h + 1, mint);
+    }
+    draw_label(START, sizeof START, UI_W / 2 - sizeof START, 73, 0xffff);
+    draw_label(INTENSIV, sizeof INTENSIV, UI_W / 2 - sizeof INTENSIV, 96, mint);
+    draw_digit((UI_W - DIG_W) / 2, 119, 5);
+}
+
 // Draws when the screen was (re)selected or an element of its list is dirty, like
 // stock (or the setup AP passcode came or went); every draw recomposes the whole frame.
 static bool screen_draw(void)
 {
     if (!s_list) return false;
     const char *code = setup_code();
-    bool need = s_redraw || strcmp(code, s_code_drawn) != 0;
+    // A button wake can go straight to the timer without showing the start screen.
+    bool starting = s_ui_now == 82 && s_ui_running && g_oem.quick_level && g_oem.done_s < 3;
+    uint8_t battery = 0xff;
+    if (!*code && (s_list == QUICK_SCREEN || starting) && !g_oem.batt_fault && g_oem.batt_pct <= 100)
+        battery = g_oem.batt_pct;
+    bool need = s_redraw || battery != s_battery_drawn || strcmp(code, s_code_drawn) != 0;
     for (const uint8_t *e = s_list; !need && *e != 0xff; e++) need = s_dirty[*e];
     if (!need) return false;
     s_redraw = false;
@@ -1129,6 +1198,9 @@ static bool screen_draw(void)
         s_dirty[*e] = 0;
     }
     if (*code) draw_code(code);
+    else if (s_list == QUICK_SCREEN) draw_quick_start();
+    if (battery != 0xff) draw_quick_battery(battery);
+    s_battery_drawn = battery;
     strncpy(s_code_drawn, code, sizeof s_code_drawn - 1);
     return true;
 }
@@ -1147,6 +1219,7 @@ void oem_ui_init(uint8_t *fb)                // 0x42021368
     s_list = NULL;
     s_redraw = false;
     s_lit = false;
+    s_battery_drawn = 0xff;
     s_code_drawn[0] = '\0';
     s_saved_mode_page = s_left = s_right = 0xff;
     s_sub_mode = 0;

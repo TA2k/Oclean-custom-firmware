@@ -39,7 +39,7 @@ void metrics_get_brush_state(brush_state_t *b)
     b->brushing     = g_oem.session_active && g_oem.running;
     b->paused       = g_oem.session_active && !g_oem.running;
     b->mode         = g_oem.profile[6];
-    b->strength     = hal_rtc()->strength;
+    b->strength     = g_oem.quick_level ? g_oem.quick_level : hal_rtc()->strength;
     b->session_secs = g_oem.done_s;
     b->session_total= g_oem.total_s;
     b->brush_score  = g_oem.score == 0xFF ? -1 : g_oem.score;

@@ -40,6 +40,7 @@ oem_state_t g_oem = {
 #define SLEEP_SEQ_TICKS   55    // sleep_brush_task: 500 ms delay, then NVS and IMU work before the LEDs
 #define BUZZ_TICKS        200   // low-battery buzz: 3 x 400 ms on with 400 ms off in between
 #define REMOTE_TRIES      300   // 10 ms ticks a remote "start" may wait for the wake-up / the touch IC
+#define START_TIMEOUT_MS  3000
 
 static struct {
     // idle timer ("sleep monitoring")
@@ -63,6 +64,8 @@ static struct {
     uint8_t  ble_wake_ok;       // 0x3fc9aba4
     uint8_t  wifi_off_cnt;      // 0x3fc9a1e0  seconds in the screen-off stage; Wi-Fi off at 27
     uint8_t  no_touch_irq;      // 0x3fca5e3f  set when the boot screen is "battery empty"
+    bool     start_pending;
+    uint32_t start_requested_ms;
 } s = {
     .idle_on = 1, .idle_timeout = 30,
     .close_screen_cnt = 255, .pend_cnt = 10,
@@ -173,6 +176,10 @@ static bool morning(void)
 static void show_mode_page(void)
 {
     static const uint8_t MODE_SCREEN[6] = { 81, 79, 77, 76, 78, 80 };
+    if (g_oem.quick_start) {
+        oem_show(80, NULL, 0);
+        return;
+    }
     g_oem.dwell_s = 0;
     if (g_oem.sys[6] == 1) g_oem.profile[6] = morning() ? 1 : 2;      // auto mode by time of day
     if (g_oem.profile[1] == 1)
@@ -186,6 +193,22 @@ static void show_mode_page(void)
         oem_show(81, &sub, 1);
     } else {
         oem_show(scr, NULL, 0);
+    }
+}
+
+void oem_set_quick_start(bool enabled)
+{
+    if (g_oem.quick_start == enabled) return;
+    g_oem.quick_start = enabled;
+    s.start_pending = false;
+    if (g_oem.asleep || g_oem.session_active || g_oem.ota || g_oem.reset_flag
+            || g_oem.power_state != OEM_PWR_BATTERY) return;
+    uint8_t ui = g_oem.now_ui;
+    bool side = g_oem.subpage && (ui == 96 || ui == 100 || ui == 83 || ui == 84);
+    bool welcome = (ui >= 71 && ui <= 73) || (g_oem.state <= OEM_ST_WOKEN && (ui == 84 || ui == 85));
+    if ((ui >= 76 && ui <= 81) || side || (enabled && welcome)) {
+        oem_ui_page_reset();
+        show_mode_page();
     }
 }
 
@@ -277,6 +300,11 @@ static void wake_screen(void)
         show_low_battery();
         s.no_touch_irq = 1;
         oem_idle_timeout(0);                     // sleep at once (after the 3 s warning)
+        return;
+    }
+    if (g_oem.quick_start) {
+        show_mode_page();
+        oem_idle_timeout(36);                    // includes the usual six-second greeting
         return;
     }
     uint8_t id = greeting_id();
@@ -422,6 +450,7 @@ static bool wake_begin(void)
     s.sleep_seq = 0;
     oem_power_stay_alive();
     g_oem.asleep = 0;
+    if (g_oem.quick_start && g_oem.subpage) oem_ui_page_reset();
     g_oem.state = OEM_ST_WOKEN;
     g_oem.motion_gate = 1;
     oem_power_restore_after_screen_off();
@@ -590,8 +619,15 @@ static void delay_to_close_screen(void)          // 0x42018250, 1 Hz on the char
 
 // ---- session start / end ----------------------------------------------------------------
 
-static void start_session(void)                  // 0x4201c858..0x4201c980
+static void start_session(bool quick)            // 0x4201c858..0x4201c980
 {
+    g_oem.quick_level = quick ? 5 : 0;
+    if (quick) {
+        if (g_oem.subpage) oem_ui_page_reset();
+        oem_led_abort_script();
+        oem_led_set(1, 0, 4);
+        oem_led_set(4, 1, 4);                    // force a fresh backlight level after a fade
+    }
     s.buzz = 0;                                  // a low-battery buzz must not switch this session's motor off
     g_oem.saved_mode = g_oem.profile[6];
     oem_led_set(4, 0, 4);
@@ -603,7 +639,7 @@ static void start_session(void)                  // 0x4201c858..0x4201c980
     oem_led_set(3, 1, 4);
     brush_session_begin();                       // profile, motor
     hal_log("session: mode %u, %u s, gear %u", g_oem.profile[6], g_oem.total_s, g_oem.gear);
-    if (g_oem.profile[6] != 5) {
+    if (g_oem.quick_start || g_oem.profile[6] != 5) {
         oem_touch_irq(false);                    // no gestures while the motor runs
         oem_show_brushing();
     } else {
@@ -644,6 +680,10 @@ static void session_end(void)
     oem_idle_off();
     oem_touch_set_state(6);
     bool counted = brush_session_finish();
+    if (g_oem.quick_level) {
+        g_oem.profile[6] = g_oem.profile[7];
+        g_oem.quick_level = 0;
+    }
     hal_log("session end: %u of %u s, score %u%s", g_oem.done_s, g_oem.total_s, g_oem.score,
             counted ? "" : " (not counted)");
     oem_gauge_session_done(g_oem.done_s);
@@ -681,10 +721,11 @@ void oem_button_push(uint8_t code)
     }
 }
 
-// 0x4201b0d8: a short press on these screens only goes back to the mode page
+// A short press on these screens only goes back to the mode page.
 static bool dismiss_screen(void)
 {
     uint8_t ui = g_oem.now_ui;
+    if (g_oem.quick_start && (ui == 93 || ui == 83 || ui == 84 || ui == 100)) return false;
     bool hit = ui == 71 || ui == 72 || ui == 73 || ui == 83 || ui == 92 || ui == 93 || ui == 94
             || ui == 97 || ui == 100
             || (ui == 84 && (g_oem.state == OEM_ST_ENDED || g_oem.state == OEM_ST_SCORED));
@@ -695,19 +736,56 @@ static bool dismiss_screen(void)
     return true;
 }
 
+static void request_quick_start(void)
+{
+    s.start_requested_ms = hal_ms();
+    s.start_pending = true;
+}
+
+// Wait across the display fade, wake and touch init without blocking the event loop.
+static void try_quick_start(void)
+{
+    if (g_oem.session_active || g_oem.ota || g_oem.reset_flag || g_oem.aging || g_oem.show_mode
+            || oem_charger_present()
+            || hal_ms() - s.start_requested_ms >= START_TIMEOUT_MS) {
+        s.start_pending = false;
+        return;
+    }
+    if (g_oem.power_state != OEM_PWR_BATTERY || s.sleep_seq) return;
+    if (g_oem.asleep) {
+        gyro_count_clear();
+        wake();
+    }
+    if (g_oem.asleep) return;
+    if (!g_oem.batt_pct) {
+        s.start_pending = false;
+        if (g_oem.now_ui != 94) { oem_idle_timeout(1); show_low_battery(); }
+        return;
+    }
+    if (oem_touch_state() != 5) return;
+    s.start_pending = false;
+    s.pending_screen = 0;
+    start_session(true);
+}
+
 static void short_press(void)                    // 0x4201c790
 {
     hal_log("short press: asleep %u power %u touch %u screen %u", g_oem.asleep, g_oem.power_state,
             oem_touch_state(), g_oem.now_ui);
     s.pending_screen = 0;
     if (g_oem.aging == 1) return;
-    if (g_oem.batt_pct == 0 || g_oem.ota) {      // "low power.ota lock key"
-        if (g_oem.batt_pct != 0) return;
+    if (g_oem.ota) return;
+    if (g_oem.batt_pct == 0 && !(g_oem.quick_start && g_oem.asleep)) {
         oem_idle_timeout(1);
         show_low_battery();
         return;
     }
     if (g_oem.show_mode && g_oem.dev_mode != 2) { oem_leave_show_mode(); return; }
+    if (g_oem.quick_start && !g_oem.session_active) {
+        if (dismiss_screen()) return;
+        request_quick_start();
+        return;
+    }
     if (g_oem.asleep == 1) {                     // wake only; the next press starts brushing
         gyro_count_clear();
         wake();
@@ -718,7 +796,7 @@ static void short_press(void)                    // 0x4201c790
     if (dismiss_screen()) return;
     if (!g_oem.session_active) {
         if (oem_touch_state() != 5) return;      // the touch IC must be up and running
-        start_session();
+        start_session(false);
         return;
     }
     if (g_oem.score != 0xff) brush_user_config_save();
@@ -729,6 +807,10 @@ static void short_press(void)                    // 0x4201c790
 
 static void button_event(uint8_t code)           // 0x4201cab8
 {
+    if (s.start_pending) {
+        s.start_pending = false;
+        if (code == 0) return;                   // a second tap cancels a pending start
+    }
     if (g_oem.ota || g_oem.reset_flag) return;   // key locked
     // 0x4201829c: on the charger a press brings the backlight back for another 30 s
     bool lit = s.close_screen_cnt >= 30;
@@ -742,6 +824,9 @@ static void button_event(uint8_t code)           // 0x4201cab8
     g_oem.sys[0x69] = 0;
 
     if (g_oem.power_state != OEM_PWR_BATTERY) {
+        if (g_oem.quick_start && code == 0 && !g_oem.session_active && g_oem.batt_pct
+                && !g_oem.aging && !g_oem.show_mode && !oem_charger_present())
+            request_quick_start();               // wait for dock removal to be confirmed
         if (g_oem.asleep != 1 || code != 0) return;         // awake on the charger: nothing else
         if (g_oem.batt_pct > 99) oem_wlc_off();
         s.pend_cnt = 0;
@@ -752,7 +837,7 @@ static void button_event(uint8_t code)           // 0x4201cab8
     case 0:                                      // short press
         if (g_oem.dev_mode == 1 && !g_oem.show_mode && g_oem.locked == 1 && g_oem.lock_popup == 1)
             oem_ui_lock_button(0);
-        else if (g_oem.subpage == 1)
+        else if (g_oem.subpage == 1 && !g_oem.quick_start)
             oem_ui_page_back();
         else
             short_press();
@@ -760,7 +845,7 @@ static void button_event(uint8_t code)           // 0x4201cab8
     case 1:                                      // 2 s: touch lock
         if (g_oem.dev_mode == 1 && !g_oem.show_mode) {
             oem_ui_lock_button(1);
-            g_oem.saved_mode = g_oem.profile[6];
+            g_oem.saved_mode = g_oem.profile[7];
         }
         break;
     case 3:                                      // 5 s on a mode page: info screen
@@ -923,12 +1008,11 @@ static void remote_push(uint8_t kind, uint8_t arg)
 }
 
 void oem_remote_brushing(bool on) { remote_push(on ? REM_BRUSH_ON : REM_BRUSH_OFF, 0); }
+void oem_remote_quick_start(void) { remote_push(REM_BRUSH_ON, 1); }
 void oem_remote_mode(uint8_t mode) { remote_push(REM_MODE, mode); }
 void oem_remote_strength(uint8_t level) { remote_push(REM_STRENGTH, level); }
 void oem_net_activity(void) { remote_push(REM_ACTIVITY, 0); }
 
-// "Brushing on": what a user achieves with the button (a press to wake, a press to
-// start), in one go. Returns false to be called again on the next tick.
 static bool remote_brush_on(void)
 {
     if (g_oem.ota || g_oem.reset_flag || g_oem.aging == 1) return true;
@@ -959,7 +1043,7 @@ static bool remote_brush_on(void)
     // Like the button, wait until the touch IC has finished its (re-)init; after the
     // time-out start anyway, the motor does not depend on it.
     if (oem_touch_state() != 5 && !last_try) return false;
-    start_session();
+    start_session(false);
     return true;
 }
 
@@ -970,8 +1054,14 @@ static bool remote_exec(uint8_t kind, uint8_t arg)
         net_activity();
         return true;
     case REM_BRUSH_ON:
+        s.start_pending = false;
+        if (arg && !g_oem.session_active) {
+            if (g_oem.quick_start) request_quick_start();
+            return true;
+        }
         return remote_brush_on();
     case REM_BRUSH_OFF:
+        s.start_pending = false;
         if (g_oem.session_active) oem_motor_stop();
         return true;
     case REM_MODE:
@@ -985,6 +1075,7 @@ static bool remote_exec(uint8_t kind, uint8_t arg)
     case REM_STRENGTH:
         if (arg < 1 || arg > 5) return true;
         hal_rtc()->strength = arg;
+        if (g_oem.quick_level) g_oem.quick_level = arg;
         if (g_oem.session_active && g_oem.profile[6] == 5) {
             if (g_oem.now_ui == 87) oem_show_strength(arg - 1);
             brush_strength_set(arg);
@@ -1091,6 +1182,7 @@ static void boot_finish(void)
     oem_motor_off();
     g_oem.init_ok = 5;                           // from here on the input interrupts count
     oem_touch_set_state(0);                      // cold start of the touch IC
+    if (s_btn_r != s_btn_w) hal_event_post(OEM_EV_BUTTON);
 }
 
 void oem_app_handle(uint32_t bits)
@@ -1122,6 +1214,7 @@ void oem_app_handle(uint32_t bits)
     if (bits & OEM_EV_CHARGER) usb_action(false);
     if (bits & OEM_EV_REMOTE) remote_run();
     if (bits & OEM_EV_SLEEP_STAGE2) sleep_stage2();
+    if (s.start_pending) try_quick_start();
     if (bits & OEM_EV_BLE_TIMEOUT) ble_timeout();
     if (bits & OEM_EV_PRESSURE) oem_pressure_sample();
 }

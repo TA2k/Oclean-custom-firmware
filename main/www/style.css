@@ -13,9 +13,14 @@ header h1{font-size:18px;margin:0;flex:1}
 .pill{font-size:12px;padding:3px 10px;border-radius:999px;background:#8884;color:var(--muted)}
 .pill.ok{background:#1f8a7033;color:var(--accent)}
 .pill.bad{background:#c0392b33;color:var(--danger)}
-nav{display:flex;gap:4px;padding:8px 18px;border-bottom:1px solid var(--border);background:var(--card)}
-nav button{border:0;background:transparent;color:var(--muted);padding:8px 14px;border-radius:8px;cursor:pointer;font-size:14px}
+nav{display:flex;flex-wrap:wrap;gap:4px;padding:8px 18px;border-bottom:1px solid var(--border);background:var(--card)}
+nav button{border:0;background:transparent;color:var(--muted);padding:8px 14px;border-radius:8px;cursor:pointer;font-size:14px;white-space:nowrap}
 nav button.active{background:var(--accent);color:#fff}
+@media (max-width:700px){
+  nav{padding:8px;gap:2px}
+  nav button{padding:9px 8px;flex:auto;font-size:13px}
+}
+#tabMessage{margin:18px;color:var(--muted)}
 .tab{display:none;padding:18px;max-width:900px;margin:0 auto}
 .tab.active{display:block}
 h2{font-size:16px;margin:4px 0 14px}
@@ -26,13 +31,17 @@ h2{font-size:16px;margin:4px 0 14px}
 .metric .u{font-size:12px;color:var(--muted);margin-left:3px}
 form{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;display:grid;gap:12px;max-width:520px}
 form h3{margin:8px 0 0;font-size:14px;color:var(--muted)}
+#brushOptions{display:grid;gap:12px;min-width:0;margin:0;padding:0;border:0}
+#brushForm .row,#brushConfigForm .row{flex-wrap:wrap}
+#brushConfigForm .chk{font-size:15px;font-weight:600;color:var(--fg)}
+#brushConfigForm input{accent-color:var(--accent);margin:2px 4px 0 0}
 label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
 label input[type=checkbox]{align-self:flex-start;width:18px;height:18px}
 input{padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font-size:14px}
 .row{display:flex;align-items:center;gap:12px;margin-top:6px}
-button[type=submit],.ghost{padding:9px 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;font-size:14px}
+button[type=submit],#brushStart,.ghost{padding:9px 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;font-size:14px}
 .ghost{background:transparent;color:var(--accent)}
-#saveMsg,#otaMsg,#tzMsg,#partMsg,#loginMsg{font-size:13px;color:var(--muted)}
+#saveMsg,#quickMsg,#otaMsg,#tzMsg,#partMsg,#loginMsg{font-size:13px;color:var(--muted)}
 button:disabled{opacity:.5;cursor:default}
 progress{width:100%}
 .chk{flex-direction:row;align-items:center;gap:6px}

@@ -38,18 +38,23 @@
 static const char *TAG = "web";
 
 // ---- embedded static assets ----
-extern const uint8_t index_html_start[] asm("_binary_index_html_start");
-extern const uint8_t index_html_end[]   asm("_binary_index_html_end");
-extern const uint8_t app_js_start[]     asm("_binary_app_js_start");
-extern const uint8_t app_js_end[]       asm("_binary_app_js_end");
-extern const uint8_t style_css_start[]  asm("_binary_style_css_start");
-extern const uint8_t style_css_end[]    asm("_binary_style_css_end");
+#define WEB_ASSET(handler, name, type)                                        \
+    static esp_err_t handler(httpd_req_t *r)                                 \
+    {                                                                        \
+        extern const char handler##_start[] asm("_binary_" name "_gz_start");\
+        extern const char handler##_end[] asm("_binary_" name "_gz_end");    \
+        httpd_resp_set_type(r, type);                                        \
+        httpd_resp_set_hdr(r, "Content-Encoding", "gzip");                    \
+        httpd_resp_set_hdr(r, "Cache-Control", "no-store");                   \
+        return httpd_resp_send(r, handler##_start, handler##_end - handler##_start); \
+    }
 
-static esp_err_t send_embedded(httpd_req_t *r, const uint8_t *s, const uint8_t *e, const char *ct)
-{
-    httpd_resp_set_type(r, ct);
-    return httpd_resp_send(r, (const char *)s, e - s);
-}
+WEB_ASSET(h_index,    "index_html",  "text/html; charset=utf-8")
+WEB_ASSET(h_brush_js, "brush_js",    "application/javascript")
+WEB_ASSET(h_settings, "settings_js", "application/javascript")
+WEB_ASSET(h_tools,    "tools_js",    "application/javascript")
+WEB_ASSET(h_logs,     "logs_js",     "application/javascript")
+#undef WEB_ASSET
 
 // A client is using the web UI: keep the brush up. Not in safe mode, where the brush
 // logic does not run (brush_app_running() is false) and nobody would take the command.
@@ -57,18 +62,6 @@ static void net_activity(void)
 {
     if (brush_app_running()) oem_net_activity();
 }
-
-// Opening the page is something a person does, so it counts as activity (on the
-// setup AP it is all there is before the settings are saved), as do opening the Files
-// tab and the copy it then makes. The requests an open page keeps sending by itself
-// (/api/status, /api/log) must not: a forgotten browser tab would keep the brush awake
-// until the battery is empty. The page load counts through the one GET /api/config the
-// page sends when it opens (h_config_get), not through GET / itself: that needs no
-// password (the login view is on it), so anyone on the network, or a page elsewhere
-// loading it, could otherwise keep a password-protected brush awake.
-static esp_err_t h_index(httpd_req_t *r){ return send_embedded(r, index_html_start, index_html_end, "text/html"); }
-static esp_err_t h_js(httpd_req_t *r){ return send_embedded(r, app_js_start, app_js_end, "application/javascript"); }
-static esp_err_t h_css(httpd_req_t *r){ return send_embedded(r, style_css_start, style_css_end, "text/css"); }
 
 // ---- helpers ----
 static void send_json(httpd_req_t *r, cJSON *o)
@@ -313,14 +306,36 @@ static esp_err_t guard(httpd_req_t *r)
 // ---- /api/status : metrics + runtime state ----
 static esp_err_t h_status(httpd_req_t *r)
 {
+    char query[32] = "", view[16] = "";
+    if (httpd_req_get_url_query_str(r, query, sizeof query) == ESP_OK)
+        httpd_query_key_value(query, "view", view, sizeof view);
+    bool opening = strcmp(view, "open") == 0;
+    bool compact = strcmp(view, "compact") == 0;
+    bool dashboard = opening || strcmp(view, "dashboard") == 0;
+    // Only the authenticated page open counts as activity. Polls must allow sleep.
+    if (opening) net_activity();
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddItemToObject(o, "metrics", metrics_build_state_json());
+    if (opening) cJSON_AddBoolToObject(o, "setup_required", brush_app_running() && !wifi_mgr_has_creds());
+    if (!compact) cJSON_AddItemToObject(o, "metrics", metrics_build_state_json());
     cJSON_AddBoolToObject(o, "mqtt_connected", mqtt_ha_is_connected());
     cJSON_AddBoolToObject(o, "wifi_connected", wifi_mgr_is_connected());
     cJSON_AddBoolToObject(o, "ble_connected", ble_server_connected());
     cJSON_AddStringToObject(o, "project", esp_app_get_description()->project_name);
     cJSON_AddBoolToObject(o, "safe_mode", boot_guard_mode() == BOOT_SAFE);
     cJSON_AddBoolToObject(o, "oem_pictures", ui_res_available());
+    if (brush_app_running()) {
+        hal_lock();
+        bool quick = g_oem.quick_start;
+        hal_unlock();
+        cJSON_AddBoolToObject(o, "quick_start", quick);
+    } else if (opening) {
+        app_config_t c; config_load(&c);
+        cJSON_AddBoolToObject(o, "quick_start", c.quick_start);
+    }
+    if (dashboard || compact) {
+        send_json(r, o);
+        return ESP_OK;
+    }
     // Input diagnostics (no serial port: this is how the first boot gets debugged).
     cJSON *d = cJSON_AddObjectToObject(o, "diag");
     hal_lock();
@@ -372,14 +387,30 @@ static esp_err_t h_brush(httpd_req_t *r)
         httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "safe mode: the brush logic is not running");
         return ESP_OK;
     }
+    cJSON *quick = cJSON_GetObjectItem(in, "quick_start");
+    cJSON *brushing = cJSON_GetObjectItem(in, "brushing");
+    if (cJSON_IsBool(quick) && !cJSON_IsFalse(brushing)) {
+        hal_lock();
+        bool changed = g_oem.quick_start != cJSON_IsTrue(quick);
+        hal_unlock();
+        if (changed) {
+            cJSON_Delete(in);
+            httpd_resp_set_status(r, "409 Conflict");
+            return httpd_resp_sendstr(r, "One-press start changed");
+        }
+    }
     oem_net_activity();
     cJSON *v;
     if ((v = cJSON_GetObjectItem(in, "mode")) && cJSON_IsNumber(v) && v->valuedouble >= 0 && v->valuedouble <= 5)
         oem_remote_mode((uint8_t)v->valuedouble);
     if ((v = cJSON_GetObjectItem(in, "strength")) && cJSON_IsNumber(v) && v->valuedouble >= 1 && v->valuedouble <= 5)
         oem_remote_strength((uint8_t)v->valuedouble);
-    if ((v = cJSON_GetObjectItem(in, "brushing")) && cJSON_IsBool(v))
-        oem_remote_brushing(cJSON_IsTrue(v));
+    if (cJSON_IsBool(brushing)) {
+        if (cJSON_IsTrue(brushing) && cJSON_IsTrue(quick))
+            oem_remote_quick_start();
+        else
+            oem_remote_brushing(cJSON_IsTrue(brushing));
+    }
     cJSON_Delete(in);
     httpd_resp_set_type(r, "application/json");
     httpd_resp_sendstr(r, "{\"ok\":true}");
@@ -556,13 +587,13 @@ static esp_err_t h_res(httpd_req_t *r)
 }
 
 // ---- /api/config GET : current config (password masked) ----
-// The page sends this once when it opens (never as a poll), after guard() has let it
-// through: that is where a page load counts as activity (see h_index).
+// The Settings tab loads these fields once, on first use.
 static esp_err_t h_config_get(httpd_req_t *r)
 {
     net_activity();
     app_config_t c; config_load(&c);
     cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "quick_start", c.quick_start);
     cJSON_AddStringToObject(o, "wifi_ssid", c.wifi_ssid);
     cJSON_AddBoolToObject(o, "mqtt_enabled", c.mqtt_enabled);
     cJSON_AddStringToObject(o, "mqtt_host", c.mqtt_host);
@@ -596,7 +627,15 @@ static void cpy_pass(cJSON *o, const char *k, char *dst, size_t n)
     if (cJSON_IsString(v) && v->valuestring && v->valuestring[0]) strlcpy(dst, v->valuestring, n);
 }
 
-// ---- /api/config POST : update MQTT + Wi-Fi settings ----
+static void apply_quick_start(bool enabled)
+{
+    if (!brush_app_running()) return;
+    hal_lock();
+    oem_set_quick_start(enabled);
+    hal_unlock();
+}
+
+// ---- /api/config POST ----
 static esp_err_t h_config_post(httpd_req_t *r)
 {
     int total = r->content_len;
@@ -637,7 +676,23 @@ static esp_err_t h_config_post(httpd_req_t *r)
         return ESP_OK;
     }
 
+    cJSON *quick = cJSON_GetObjectItem(in, "quick_start");
+    if (quick && !cJSON_IsBool(quick)) {
+        cJSON_Delete(in);
+        httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "quick_start must be a boolean");
+        return ESP_OK;
+    }
+    if (quick && cJSON_GetArraySize(in) == 1) {
+        bool enabled = cJSON_IsTrue(quick);
+        cJSON_Delete(in);
+        net_activity();
+        bool ok = config_save_quick_start(enabled);
+        if (ok) apply_quick_start(enabled);
+        httpd_resp_set_type(r, "application/json");
+        return httpd_resp_sendstr(r, ok ? "{\"saved\":true}" : "{\"saved\":false}");
+    }
     app_config_t c; config_load(&c);
+    bool quick_start = quick ? cJSON_IsTrue(quick) : c.quick_start;
     char old_ssid[33]; strlcpy(old_ssid, c.wifi_ssid, sizeof(old_ssid));
     char old_pass[65]; strlcpy(old_pass, c.wifi_pass, sizeof(old_pass));
     char old_tz[sizeof(c.tz)]; strlcpy(old_tz, c.tz, sizeof(old_tz));
@@ -698,8 +753,10 @@ static esp_err_t h_config_post(httpd_req_t *r)
         wifi_changed = false;
     }
 
+    if (pass_ok) c.quick_start = quick_start;
     bool ok = config_save(&c);
     // apply live
+    if (ok && pass_ok) apply_quick_start(c.quick_start);
     mqtt_ha_restart(&c);
     if (wifi_changed && c.wifi_ssid[0]) wifi_mgr_apply_sta(&c);
 
@@ -955,8 +1012,7 @@ static esp_err_t h_log_level(httpd_req_t *r)
     return ESP_OK;
 }
 
-// Registers a route behind guard(). open: reachable without the password (the page and
-// its two assets, so the login view can load).
+// Only the page and its static assets are public.
 static void reg(httpd_handle_t s, const char *uri, httpd_method_t m, esp_err_t (*h)(httpd_req_t *), bool open)
 {
     static route_t routes[16];
@@ -986,8 +1042,10 @@ bool web_server_start(void)
     httpd_handle_t s = NULL;
     if (httpd_start(&s, &cfg) != ESP_OK) { ESP_LOGE(TAG, "httpd start failed"); return false; }
     reg(s, "/",                  HTTP_GET,  h_index,       true);
-    reg(s, "/app.js",            HTTP_GET,  h_js,          true);
-    reg(s, "/style.css",         HTTP_GET,  h_css,         true);
+    reg(s, "/brush.js",          HTTP_GET,  h_brush_js,    true);
+    reg(s, "/settings.js",       HTTP_GET,  h_settings,    true);
+    reg(s, "/tools.js",          HTTP_GET,  h_tools,       true);
+    reg(s, "/logs.js",           HTTP_GET,  h_logs,        true);
     reg(s, "/api/status",        HTTP_GET,  h_status,      false);
     reg(s, "/api/config",        HTTP_GET,  h_config_get,  false);
     reg(s, "/api/config",        HTTP_POST, h_config_post, false);

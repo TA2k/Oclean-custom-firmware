@@ -22,6 +22,7 @@ static const char *TAG = "button";
 #define BTN HW_PIN_BUTTON
 
 static esp_timer_handle_t s_t2s, s_t3s, s_t5s, s_t8s, s_twdt;
+static bool s_accept_early_press;
 static volatile uint8_t  s_released = 1;   // 0x3fc9f302
 static volatile uint8_t  s_pressed;        // 0x3fca4d9b
 static volatile uint8_t  s_wdt_flag;       // 0x3fca4d9c
@@ -73,11 +74,11 @@ static void on_release(void)
     stop_hold_timers();
 }
 
-// 0x40377c98, pin 3 branch. Edges before the main task is up are ignored.
+// Quick start also accepts a press during the motion-wake boot.
 static void button_isr(void *arg)
 {
     (void)arg;
-    if (g_oem.init_ok < 5) return;
+    if (g_oem.init_ok < 5 && !s_accept_early_press) return;
     if (gpio_get_level(BTN) == 0) {
         if (s_released != 1) return;           // already down
         on_press();
@@ -109,7 +110,7 @@ static esp_timer_handle_t make_timer(const char *name, esp_timer_cb_t cb, uintpt
 }
 
 // brush_button_init 0x42019cf8 plus the GPIO3 part of brush_gpio_cfg 0x4200d77c
-void oem_button_init(void)
+void oem_button_init(int wake_cause)
 {
     static bool done;
     if (done) return;
@@ -131,21 +132,29 @@ void oem_button_init(void)
     gpio_config(&io);
     esp_err_t err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) ESP_LOGE(TAG, "isr service: %s", esp_err_to_name(err));
-    ESP_ERROR_CHECK(gpio_isr_handler_add(BTN, button_isr, NULL));
-
-    // Not stock: a hold that began before this point (the press that woke the brush from
-    // deep sleep, or a power-on with the button held) is never seen as a press, so the 8 s
-    // factory-reset hold, which also clears the web password, needed a second press once
-    // the brush was awake. For such a hold only the 8 s timer is armed, counted from the
-    // boot: hold_cb acts only if the button is still down then, and a release seen
-    // before that cancels it (on_release). The shorter holds keep stock's behaviour. Not
-    // after a software restart: the factory reset ends in one, and a button still held
-    // through it must not reset the brush again 8 s later. Not under emulation either:
-    // QEMU reads the pin low, which would reset every emulated run at 8 s.
     esp_reset_reason_t why = esp_reset_reason();
-    if ((why == ESP_RST_DEEPSLEEP || why == ESP_RST_POWERON) && !hw_emulated() && gpio_get_level(BTN) == 0) {
-        uint32_t t = now_ms();
+    bool held = !hw_emulated() && gpio_get_level(BTN) == 0;
+    uint32_t t = now_ms();
+    s_accept_early_press = g_oem.quick_start;
+    if (s_accept_early_press && why == ESP_RST_DEEPSLEEP && !hw_emulated()) {
+        // EXT1 records the waking press even if it ended before the driver came up.
+        if (held && (wake_cause == OEM_WAKE_BUTTON || wake_cause == OEM_WAKE_MOTION)) {
+            s_released = 0;
+            s_pressed = 1;
+            s_press_ms = wake_cause == OEM_WAKE_BUTTON ? 0 : t;
+        } else if (!held && wake_cause == OEM_WAKE_BUTTON && t < 1500) {
+            post(0);
+        }
+    }
+    // A hold from boot still counts towards the 8 s reset, except on software restart.
+    if ((why == ESP_RST_DEEPSLEEP || why == ESP_RST_POWERON) && held) {
         esp_timer_start_once(s_t8s, (uint64_t)(t < 7000 ? 8000 - t : 1000) * 1000);
         ESP_LOGI(TAG, "button held at start: the 8 s hold counts from the boot");
+    }
+    ESP_ERROR_CHECK(gpio_isr_handler_add(BTN, button_isr, NULL));
+    if (held && gpio_get_level(BTN) != 0) {
+        ESP_ERROR_CHECK(gpio_intr_disable(BTN));
+        button_isr(NULL);
+        ESP_ERROR_CHECK(gpio_intr_enable(BTN));
     }
 }

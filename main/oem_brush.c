@@ -177,7 +177,7 @@ static void ucfg_pack(void)
     b[6] = sys[0];
     b[17] = g_oem.birthday_month;
     b[18] = g_oem.birthday_day;
-    b[19] = g_oem.profile[6];
+    b[19] = g_oem.quick_level ? g_oem.profile[7] : g_oem.profile[6];
     b[20] = sys[3];
     b[21] = sys[4];
     b[22] = sys[0x2c];
@@ -497,7 +497,7 @@ void brush_session_begin(void)
 
     memset(g_oem.zone_s, 0, sizeof g_oem.zone_s);
     g_oem.zone_flag = 0;
-    g_oem.profile[6] = g_oem.dev_mode == 2 ? 5 : g_oem.profile[7];
+    g_oem.profile[6] = g_oem.quick_level || g_oem.dev_mode == 2 ? 5 : g_oem.profile[7];
     load_profile(g_oem.profile[6]);
     g_oem.step_index = 0;
     g_oem.done_s = 0;
@@ -509,7 +509,7 @@ void brush_session_begin(void)
     // patches it after the first step_advance (0x42019368 from 0x4201c790), which is
     // the same as long as the motor starts in the idle hum; without a force sensor it
     // starts on the gear directly, so the gear has to be right before.
-    if (g_oem.profile[6] == 5) oem_strength_gear(brush_strength_level());
+    if (g_oem.profile[6] == 5) oem_strength_gear(g_oem.quick_level ? g_oem.quick_level : brush_strength_level());
     // Anti-splash: wait in the idle hum until the bristles touch. Without a working
     // force sensor that contact would never be seen.
     g_oem.motor_state = (g_oem.sys[0x37] == 0 || !oem_pressure_available()) ? 1 : 0;

@@ -1,4 +1,5 @@
 #include "config_store.h"
+#include "sdkconfig.h"
 #include <string.h>
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -10,6 +11,9 @@ static const char *TAG = "config";
 void config_defaults(app_config_t *o)
 {
     memset(o, 0, sizeof(*o));
+#ifdef CONFIG_OCLEAN_QUICK_START
+    o->quick_start = true;
+#endif
     o->mqtt_enabled = false;
     o->mqtt_port = 1883;
     o->mqtt_tls = false;
@@ -46,7 +50,8 @@ void config_load(app_config_t *o)
     get_str(h, "dev_name", o->device_name, sizeof(o->device_name));
     get_str(h, "tz", o->tz, sizeof(o->tz));
 
-    uint8_t en = o->mqtt_enabled, tls = o->mqtt_tls;
+    uint8_t quick, en = o->mqtt_enabled, tls = o->mqtt_tls;
+    if (nvs_get_u8(h, "quick_start", &quick) == ESP_OK) o->quick_start = quick == 1;
     nvs_get_u8(h, "mqtt_en", &en);  o->mqtt_enabled = en;
     nvs_get_u8(h, "mqtt_tls", &tls); o->mqtt_tls = tls;
     nvs_get_u16(h, "mqtt_port", &o->mqtt_port);
@@ -54,6 +59,15 @@ void config_load(app_config_t *o)
     nvs_close(h);
     ESP_LOGI(TAG, "config loaded (mqtt=%s host=%s:%u)",
              o->mqtt_enabled ? "on" : "off", o->mqtt_host, o->mqtt_port);
+}
+
+bool config_save_quick_start(bool enabled)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_u8(h, "quick_start", enabled) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
 }
 
 bool config_save(const app_config_t *c)
@@ -74,6 +88,7 @@ bool config_save(const app_config_t *c)
     ok &= nvs_set_u8(h, "mqtt_tls", c->mqtt_tls) == ESP_OK;
     ok &= nvs_set_u16(h, "mqtt_port", c->mqtt_port) == ESP_OK;
     ok &= nvs_set_u16(h, "pub_int", c->publish_interval_s) == ESP_OK;
+    if (ok) ok = nvs_set_u8(h, "quick_start", c->quick_start) == ESP_OK;
     if (ok) ok &= nvs_commit(h) == ESP_OK;
     nvs_close(h);
     ESP_LOGI(TAG, "config save %s", ok ? "ok" : "FAILED");

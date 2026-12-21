@@ -4,6 +4,7 @@
 
 // Persistent configuration, stored in NVS namespace "oclean".
 typedef struct {
+    bool     quick_start;
     // Wi-Fi station credentials (so the device can reach the MQTT broker / HA).
     char     wifi_ssid[33];
     char     wifi_pass[65];
@@ -32,6 +33,7 @@ void config_load(app_config_t *out);
 
 // Persist *cfg to NVS. Returns true on success.
 bool config_save(const app_config_t *cfg);
+bool config_save_quick_start(bool enabled);
 
 // Fill *out with factory defaults (does not touch NVS).
 void config_defaults(app_config_t *out);

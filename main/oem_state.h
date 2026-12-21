@@ -45,7 +45,8 @@ typedef struct {
     uint8_t  batt_pct;        // 0x3fca4b7a  L  battery percent 0..100
     uint16_t batt_mv;         //             L  filtered battery millivolts
     uint8_t  wake_gate;       // 0x3fc9f308  A  5 after the screen-off sequence ran
-    uint8_t  init_ok;         // 0x3fc9f309  A  5 once the main task is up (ISRs ignore edges before)
+    uint8_t  init_ok;         // 0x3fc9f309  A  5 once the main task is up
+    bool     quick_start;     // A  one-press start at level 5
 
     // ---- modes of operation
     uint8_t  ota;             // 0x3fca4194  A  non-zero while a firmware update runs (set by the web OTA too)
@@ -56,6 +57,7 @@ typedef struct {
     uint8_t  ui_mode;         // 0x3fca4d8d  A  0xD7 = demo / production UI mode
 
     // ---- brushing session
+    uint8_t  quick_level;     // A  temporary intensity, zero outside a one-press session
     uint8_t  session_active;  // 0x3fca4d5b  B  session exists (running or paused)
     uint8_t  running;         // 0x3fca4e03  B  1 = motor running, 0 = paused
     uint8_t  stop_delay;      // 0x3fc9aba5  B  200 = running; 0.. counts up at 1 Hz while paused
@@ -73,7 +75,7 @@ typedef struct {
     uint8_t  sys[0x7c];       // 0x3fc9a69e  A  sys config: [6] auto mode by time, [8] raise-to-wake,
                               //                [0x0c] bound, [0x34] boot stage, [0x37] anti-splash,
                               //                [0x67] language, [0x69] touch off, [0x76] greeting pages
-    uint8_t  profile[8];      // 0x3fca4c85  B  [0] app profile, [1], [2], [3] secs, [5] gear, [6] mode, [7] mode shown
+    uint8_t  profile[8];      // 0x3fca4c85  B  [0] app profile, [1], [2], [3] secs, [5] gear, [6] active mode, [7] selected mode
     uint8_t  lang;            // 0x3fca5114  A  UI language index 0..16
     uint8_t  birthday_month, birthday_day;   // 0x3fca33e6/7  A  0xFF = unset
     char     fw_version[16];  //             glue  "a.b.c.d" shown on info page 0

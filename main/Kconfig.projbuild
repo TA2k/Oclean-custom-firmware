@@ -1,0 +1,6 @@
+config OCLEAN_QUICK_START
+    bool "Enable one-press start by default"
+    default y
+    help
+        Start mode 5 at level 5 without a mode or intensity menu.
+        The setting saved in the web UI takes precedence.
