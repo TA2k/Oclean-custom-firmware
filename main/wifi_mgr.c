@@ -270,12 +270,17 @@ void wifi_mgr_start(const app_config_t *cfg)
             ESP_LOGE(TAG, "could not replace the stored AP config");
         ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));   // the setup AP follows once the radio is on
     }
-    // Modem sleep stays at the driver's default, WIFI_PS_MIN_MODEM: the station wakes
-    // for every DTIM beacon and so hears every broadcast. Stock sets WIFI_PS_MAX_MODEM
-    // (spec power.md 6.2), which wakes per listen interval and may sleep through the
-    // DTIM: fine for stock, which only ever opens connections itself, but a web server
-    // has to hear the ARP requests of whoever wants to reach it.
+    // Wi-Fi power save. The driver default WIFI_PS_MIN_MODEM wakes per DTIM beacon (stock
+    // uses WIFI_PS_MAX_MODEM, spec power.md 6.2, which may sleep through the DTIM - fine for
+    // stock, which only ever opens connections itself). A web server has to answer
+    // unsolicited requests, and under modem sleep the first request after an idle gap waits
+    // seconds for a wake. Keep the radio always on (WIFI_PS_NONE) for a responsive web UI.
+    // Unconditional on purpose: gating on the charger latched the wrong mode, because the
+    // brush boots off the charger to verify an OTA image and wakes from deep sleep as a fresh
+    // boot. Off the charger the brush deep-sleeps within ~30 s, so the radio is off anyway and
+    // the power-save mode is moot.
     ESP_ERROR_CHECK(esp_wifi_start());
+    esp_wifi_set_ps(WIFI_PS_NONE);
     if (!s_have_creds) start_softap();   // after the start: the radio feeds esp_random() for the passcode
 }
 
