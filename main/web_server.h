@@ -13,3 +13,7 @@ void web_auth_forget(void);
 // Whether a web password is set. Reads it from NVS on the first call, so it also works
 // before web_server_start() (wifi_mgr_start() asks: no password, no home network).
 bool web_auth_is_set(void);
+
+// Seed a web password if none is set yet (baked-in provisioning). A no-op once one
+// exists, so a password set in the web UI is kept. Safe before web_server_start().
+void web_auth_seed_default(const char *pass);

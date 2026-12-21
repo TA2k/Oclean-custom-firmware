@@ -118,29 +118,52 @@ async def run(address: str, domain: str, do_reboot: bool, mtu: int, settle: floa
 def main():
     ap = argparse.ArgumentParser(description="Set Oclean OTA host over BLE, then reboot.")
     ap.add_argument("--address", help="brush BLE address (skip to scan)")
-    ap.add_argument("--host", required=True,
+    ap.add_argument("--host",
                     help='OTA host to inject, e.g. "http://192.168.1.100:8080" '
-                         '(must start with http:// and be <= 59 bytes)')
+                         '(must start with http:// and be <= 59 bytes). '
+                         "Required unless --scan is used.")
     ap.add_argument("--no-reboot", action="store_true", help="set host but do not reboot")
     ap.add_argument("--mtu", type=int, default=20, help="assumed ATT value size (default 20)")
     ap.add_argument("--settle", type=float, default=1.0, help="seconds to wait after set-host")
     ap.add_argument("--scan", action="store_true", help="just scan and list devices")
     args = ap.parse_args()
 
-    if not args.host.startswith("http://"):
-        raise SystemExit('refusing: --host must start with "http://" (forces plaintext; '
-                         'otherwise the firmware falls back to https://test.oclean.com)')
-
     async def _scan():
-        print("[*] scanning 8s ...")
-        for d in await BleakScanner.discover(timeout=8.0):
-            print(f"    {d.address}  {d.name}")
+        print("[*] scanning 8s (wake the brush and hold it next to the Mac) ...")
+        found = await BleakScanner.discover(timeout=8.0, return_adv=True)
+        # Strongest signal first: the brush held to the Mac should top the list.
+        rows = sorted(found.items(), key=lambda kv: kv[1][1].rssi or -999, reverse=True)
+        hits = []
+        for address, (dev, adv) in rows:
+            name = dev.name or adv.local_name or "?"
+            uuids = [u.lower() for u in (adv.service_uuids or [])]
+            by_service = SERVICE.lower() in uuids
+            by_name = "oclean" in name.lower()
+            tag = "  <-- OCLEAN (use as --address)" if (by_service or by_name) else ""
+            print(f"    {address}  rssi={adv.rssi}  {name}{tag}")
+            if by_service or by_name:
+                hits.append((address, name, adv.rssi))
+        if hits:
+            print("[*] Oclean candidates (closest = strongest rssi, nearest to 0):")
+            for a, n, r in sorted(hits, key=lambda x: x[2] or -999, reverse=True):
+                print(f"      {a}  rssi={r}  {n}")
+        else:
+            print("[*] no Oclean device seen. Wake the brush (press the button), "
+                  "hold it to the Mac, and re-run --scan.")
 
+    # Scan-only (or no address yet): discover, then stop. No --host needed.
     if args.scan or not args.address:
         asyncio.run(_scan())
         if not args.address:
-            raise SystemExit("re-run with --address <addr>")
+            raise SystemExit("re-run with --address <addr> --host http://<ip>:<port>")
         return
+
+    # Flashing path: --host is required and must force plaintext.
+    if not args.host:
+        raise SystemExit("--host is required to set the OTA host (e.g. http://192.168.1.100:8080)")
+    if not args.host.startswith("http://"):
+        raise SystemExit('refusing: --host must start with "http://" (forces plaintext; '
+                         'otherwise the firmware falls back to https://test.oclean.com)')
 
     asyncio.run(run(args.address, args.host, not args.no_reboot, args.mtu, args.settle))
 

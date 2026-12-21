@@ -23,6 +23,24 @@
 #include "hardware.h"
 #include "oem_glue.h"
 
+// Optional baked-in provisioning: the git-ignored main/device_config.h (copied from
+// device_config.h.example) carries the Wi-Fi and web credentials. Absent or empty, the
+// brush keeps the normal setup-AP flow.
+#if defined(__has_include)
+#  if __has_include("device_config.h")
+#    include "device_config.h"
+#  endif
+#endif
+#ifndef DEVICE_CFG_WIFI_SSID
+#  define DEVICE_CFG_WIFI_SSID ""
+#endif
+#ifndef DEVICE_CFG_WIFI_PASS
+#  define DEVICE_CFG_WIFI_PASS ""
+#endif
+#ifndef DEVICE_CFG_WEB_PASS
+#  define DEVICE_CFG_WEB_PASS ""
+#endif
+
 static const char *TAG = "app";
 
 // Waits 10 s. In safe mode no button driver runs (brush_app_start() never did), so the
@@ -47,6 +65,20 @@ static void seed_brush_state(void)
 {
     const esp_app_desc_t *d = esp_app_get_description();
     if (d) metrics_set_fw_version(d->version);
+}
+
+// Seed Wi-Fi credentials and the web password from device_config.h so the brush joins
+// the network and protects the web UI without the setup-AP step. Each value seeds only
+// when its target is still unset, so a network or password changed in the web UI stays;
+// a factory reset (or an 8 s password clear) re-seeds from the build.
+static void provision_from_build(app_config_t *cfg)
+{
+    if (DEVICE_CFG_WIFI_SSID[0] && cfg->wifi_ssid[0] == '\0') {
+        strlcpy(cfg->wifi_ssid, DEVICE_CFG_WIFI_SSID, sizeof cfg->wifi_ssid);
+        strlcpy(cfg->wifi_pass, DEVICE_CFG_WIFI_PASS, sizeof cfg->wifi_pass);
+        if (config_save(cfg)) ESP_LOGI(TAG, "provisioned Wi-Fi credentials from the build");
+    }
+    web_auth_seed_default(DEVICE_CFG_WEB_PASS);
 }
 
 void app_main(void)
@@ -88,6 +120,7 @@ void app_main(void)
 
     bool web_ok = false;
     if (radios) {
+        provision_from_build(&cfg);
         wifi_mgr_start(&cfg);
         web_ok = web_server_start();   // reachable on STA IP or the setup AP (192.168.4.1)
 

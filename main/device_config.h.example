@@ -1,0 +1,20 @@
+#pragma once
+// Optional baked-in provisioning.
+//
+// Copy this file to "device_config.h" (same folder) and fill in your values to build a
+// firmware that joins your Wi-Fi and protects the web UI out of the box, without the
+// setup-AP step. "device_config.h" is git-ignored; the values are compiled into the
+// image in clear text, so keep the built image private (do not commit or share it).
+//
+// Seeding happens only when the target is still unset on the device:
+//   - Wi-Fi: seeded when no SSID is stored yet (a fresh install or after a factory reset);
+//            a network changed later in the web UI stays.
+//   - Web password: seeded when none is set; it also returns after an 8 s button reset,
+//            so the brush is never left on the network without a password.
+//
+// Leave a value as "" to skip seeding it and keep the normal setup-AP flow for that item.
+// The Wi-Fi radio is 2.4 GHz only, so the SSID must be a 2.4 GHz network.
+
+#define DEVICE_CFG_WIFI_SSID ""   // e.g. "MyHomeWiFi" (2.4 GHz, case-sensitive)
+#define DEVICE_CFG_WIFI_PASS ""   // the Wi-Fi password
+#define DEVICE_CFG_WEB_PASS  ""   // the web UI password (set one to protect the UI)

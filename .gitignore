@@ -3,10 +3,18 @@
 sdkconfig
 sdkconfig.old
 
+# baked-in provisioning: real Wi-Fi/web credentials, compiled into the image in clear
+# (template device_config.h.example is committed; the filled-in header is not)
+main/device_config.h
+
 # merged flashable image (build artifact; regenerate with esptool merge_bin)
 /oclean-custom-full.bin
 # app image copied out for OTA flashing (build artifact; == build/oclean_custom.bin)
 /oclean_custom_ota.bin
+# other image / partition-backup copies that now embed provisioned credentials
+# (a manual copy of the app image, and Files-tab partition dumps named oclean-*.bin)
+/oclean_custom.bin
+oclean-*.bin
 
 # large reverse-engineering artifacts derived from the stock firmware binary
 # (kept out of source control; HARDWARE_MAP.md + prep.sh are committed)

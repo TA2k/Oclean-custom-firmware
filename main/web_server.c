@@ -179,6 +179,21 @@ static bool auth_set(const char *pass)
     return ok;
 }
 
+void web_auth_seed_default(const char *pass)
+{
+    if (web_auth_is_set()) return;   // lazy-loads from NVS; keep a password set in the web UI
+    if (!pass || !pass[0]) return;   // empty: skip, keep the setup-AP flow
+    // The login refuses any password the settings would (auth_ok() -> web_pass_valid), so an
+    // out-of-range seeded password would store, enable Wi-Fi, and then lock out the web UI
+    // for good. Reject it here and keep the setup-AP fallback instead.
+    if (!web_pass_valid(pass)) {
+        ESP_LOGE(TAG, "device_config.h web password rejected (need %d-%d printable ASCII); setup AP kept",
+                 WEB_PASS_MIN, WEB_PASS_MAX);
+        return;
+    }
+    auth_set(pass);
+}
+
 void web_auth_forget(void)
 {
     nvs_handle_t h;
