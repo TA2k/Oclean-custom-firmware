@@ -27,3 +27,5 @@ esp_err_t gpio_hold_dis(gpio_num_t pin);
 esp_err_t gpio_install_isr_service(int flags);
 esp_err_t gpio_isr_handler_add(gpio_num_t pin, gpio_isr_t fn, void *arg);
 esp_err_t gpio_isr_handler_remove(gpio_num_t pin);
+esp_err_t gpio_intr_disable(gpio_num_t pin);
+esp_err_t gpio_intr_enable(gpio_num_t pin);

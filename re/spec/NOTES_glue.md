@@ -155,10 +155,10 @@ session records.
   `glue: time zone <+01>-1<+02>,M3.5.0,M10.5.0/3: local time is UTC+1:00` (the offset on the
   clock's date, i.e. 1 January 1970 while the clock is not set). All of this was measured, not
   assumed: section 9.2.
-* Web UI (Settings, "Clock"): a text field and a button that fills it from the browser. The
-  string is computed in `app.js` (`browserTz()`): the two offsets and this year's two change
-  instants are read from `Date`, each change is taken as "n-th or last such weekday of the
-  month". Run under node for all 436 zones of the build host's tzdata: every string passes the
+* Opening **Settings** loads `settings.js`. The Clock button uses `browserTz()` to read
+  the two offsets and this year's transition dates from `Date`. It expresses each change
+  as the nth or last occurrence of a weekday in the month.
+  Run under node for all 436 zones of the build host's tzdata: every string passes the
   check of `oem_glue_set_tz()` and fits (44 characters at most); 425 carry exactly the rule
   tzdata itself gives for the zone (names aside), 11 are right for this year but not for every
   year: Israel, Palestine, Egypt, Greenland, Chile (changes tied to another weekday or to
@@ -229,13 +229,12 @@ brush_app_start(cfg):
 * **Screen-off stage** (`hal_net_sleep`, called 27 s after the screen went off): nothing is
   stopped. Stock stops Wi-Fi there and reconnects on a wake; here Wi-Fi carries the web UI and
   MQTT, which are what the brush stays up for in that stage, and with a network configured and no
-  phone connected deep sleep follows 3 s later anyway. The station keeps the modem sleep it has
-  from `esp_wifi_init()` on: `WIFI_PS_MIN_MODEM`, the driver's default, which nothing in `main/`
-  changes. Stock sets `WIFI_PS_MAX_MODEM` (power.md 6.2); that is deliberately not copied: there
-  the station wakes per listen interval and may sleep through DTIM beacons, and a web server
-  has to hear the ARP requests of whoever wants to reach it (comment in `wifi_mgr_start()`).
-  Without Bluetooth there is no coexistence to take into account. `hal_net_wake` has nothing to
-  restore.
+  phone connected deep sleep follows 3 s later anyway. `hal_net_wake` has nothing to restore.
+* **Wi-Fi power saving** is disabled by `wifi_mgr_start()` (`WIFI_PS_NONE`) on both
+  battery and charger. Deep sleep still stops Wi-Fi entirely.
+  On `1.1.0.1-brush-config`, one page request spent 4.88 s connecting and 43 ms receiving
+  the response. Pings also stalled. The cause and the effect of disabling modem sleep
+  remain unverified.
 * **Setup AP** (`oclean-setup`: no credentials, no web password (the brush then holds its stored
   network back, also in safe mode, see `docs/web-password-proposal.md`), or five failed
   attempts, about 50 s after the wake). It is WPA3 (SAE) with a new 9-digit passcode each time it comes up (`esp_random()`,
@@ -249,14 +248,12 @@ brush_app_start(cfg):
   which only acts in the screen-off stage on battery): the AP coming up after failed attempts
   (by then the 30 s window is usually already running and would end the AP 10..20 s later; the
   host simulation shows that the changed `hal_wifi_has_ssid()` alone does not help there), a
-  station joining it (`WIFI_EVENT_AP_STACONNECTED`), a load of the page (its `GET /api/config`, which needs the login once a web password is set;
-  `GET /` itself, which needs none, does not count) or of the
-  Files tab (`/api/parts`), and a partition copy while it runs (`/api/res`, at most every 5 s). The
-  requests an open page repeats by itself (`/api/status`, `/api/log`) do not count: a forgotten
-  browser tab must not keep the brush awake. Cost: a brush that cannot reach its network (a
-  trip) stays up for about 170 s per wake instead of 67 s. And whatever fetches `/` more often
-  than the window lasts (a monitor polling the page every 20 s, say) keeps the brush awake, as
-  a client that keeps sending commands always could.
+  station joining it (`WIFI_EVENT_AP_STACONNECTED`), opening the page
+  (`GET /api/status?view=open`), loading Settings (`GET /api/config`) or Files
+  (`GET /api/parts`), and a partition copy while it runs (`/api/res`, at most every 5 s).
+  Once a web password is set, these requests require a login. Public assets and the
+  periodic status and log requests leave the sleep timer alone. A brush that cannot
+  reach its network stays up for about 170 s per wake instead of 67 s.
 * **Deep sleep** (`hw_power_set_pre_sleep_hook`): `ble_server_stop_adv()` (new in ble_server.c;
   with Bluetooth built: `ble_gap_adv_stop()` and a flag that keeps the GAP callback from
   advertising again; without: nothing) and `esp_wifi_stop()`. The hook runs in the main task
@@ -314,13 +311,14 @@ On the brush the line must read `emulated: no (eFuse MAC <your eFuse MAC>)`.
 | File | Change | Why |
 |---|---|---|
 | `app_main.c` | calls `oem_glue_early_init()` after `weblog_init()` | lock for safe mode; emulation line in the log |
-| `web_server.c` | guards of section 6; `net_activity()` helper, also called by `GET /`; `tz` in `GET` / `POST /api/config` (applied live through `oem_glue_set_tz()`, the reply carries the zone in effect) | safe mode; setup AP (section 5); time zone (section 3.1) |
+| `web_server.c` | Guards from section 6. The first status request calls `net_activity()`. The Settings tab reads and writes `tz` via `/api/config` and applies it through `oem_glue_set_tz()`. | Safe mode, setup AP (section 5), time zone (section 3.1) |
 | `metrics.c`, `metrics.h` | the snapshot copies `oem_glue_imu_temp()` instead of calling `oem_imu_temp()`; `metrics_fw_version()` | section 2: no bus traffic under the core lock in network tasks. (The first version had moved the read inside the core lock: it ran outside it before, from the httpd / MQTT / BLE tasks, on an SPI device that the main task also uses) |
 | `mqtt_ha.c` | command guard; the periodic state publish moved from the esp_timer callback to a task `mqtt_state` (6144 bytes, priority 2) that the timer wakes; a mutex keeps a client restart from destroying the client under a publish; `device_obj()` takes `metrics_fw_version()` instead of a snapshot per discovery entity | section 2: the esp_timer task must not wait for the core lock, and the publish also writes to a socket; discovery no longer takes the core lock at all |
 | `wifi_mgr.c`, `wifi_mgr.h` | safe-mode guard; stock "connected" effects on the first `STA_CONNECTED` only (`s_greeted`, cleared where new credentials are applied), the wake script off the charger only; `wifi_mgr_has_creds()`, `wifi_mgr_setup_ap_up()` (`s_ap_up` now volatile); `oem_net_activity()` when the setup AP comes up after failed attempts and on `WIFI_EVENT_AP_STACONNECTED`; `wifi_mgr_apply_sta()` sets `g_oem.sys[0x0c] = 2` | section 5; live `hal_wifi_has_ssid()`; the Wi-Fi light and the "not bound" icon follow credentials entered in the web UI without a restart |
 | `ble_server.c`, `ble_server.h` | `ble_server_stop_adv()`; guards | pre-sleep hook; safe mode |
 | `config_store.c`, `config_store.h` | `app_config_t.tz`, NVS key `tz`, default `APP_CONFIG_TZ_DEFAULT` = `UTC0` | time zone |
-| `www/index.html`, `www/app.js`, `www/style.css` | Settings: "Clock" with the time-zone field and "Use this browser's zone" (`browserTz()`) | time zone |
+| `www/app.js`, `web_server.c`, `config_store.c` | Brush Config posts only `quick_start` to `/api/config`. The saved NVS value overrides `CONFIG_OCLEAN_QUICK_START`. | One-press start can change without restarting MQTT or changing Wi-Fi. |
+| `www/index.html`, `www/settings.js`, `www/style.css` | The Clock section loads with Settings and offers the browser's time zone (`browserTz()`). | time zone |
 | `web_server.c`, `web_auth.c`, `app_main.c`, `wifi_mgr.c`, `www/*` (later) | the web password (`docs/web-password-proposal.md`): `guard()` in front of every route, `web_auth_forget()` from the 8 s hold, a GPIO3 poll in `app_main()` for the hold in safe mode; the setup AP's WPA3 passcode | web UI security |
 
 `hw_motor.c` was not changed: the priority of its task is set from `brush_app_start()`.
@@ -593,12 +591,11 @@ reading.
     not on every `STA_CONNECTED`, and the wake script among them only off the charger (stock:
     also on the charger). Section 5.
 14. While the setup AP is up the brush counts as having no network (120 s window), and the AP
-    coming up, a station joining it and a page load (its `GET /api/config`: once a web password
-    is set, only a logged-in browser's, and the login itself) count as client activity (section 5).
+    coming up, a station joining it, a login and a page load (`GET /api/status?view=open`)
+    count as client activity (section 5).
 15. `hal_time()` is local time from a configured POSIX TZ string (section 3.1); stock gets local
     time from the phone app.
-16. Bluetooth is not part of the default build, and Wi-Fi stays on `WIFI_PS_MIN_MODEM` where
-    stock sets `WIFI_PS_MAX_MODEM` (section 5).
+16. Bluetooth is off by default. Wi-Fi modem sleep is disabled (section 5).
 
 ## 11. Open points, and what to watch on the first boot
 

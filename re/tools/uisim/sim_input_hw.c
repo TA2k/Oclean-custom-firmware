@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "driver/gpio.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
@@ -147,6 +149,8 @@ esp_err_t gpio_hold_dis(gpio_num_t pin) { (void)pin; return ESP_OK; }
 esp_err_t gpio_install_isr_service(int flags) { (void)flags; return ESP_OK; }
 esp_err_t gpio_isr_handler_add(gpio_num_t pin, gpio_isr_t fn, void *arg) { g_isr[pin] = fn; g_isr_arg[pin] = arg; return ESP_OK; }
 esp_err_t gpio_isr_handler_remove(gpio_num_t pin) { g_isr[pin] = NULL; return ESP_OK; }
+esp_err_t gpio_intr_disable(gpio_num_t pin) { (void)pin; return ESP_OK; }
+esp_err_t gpio_intr_enable(gpio_num_t pin) { (void)pin; return ESP_OK; }
 void esp_rom_delay_us(uint32_t us) { g_delay_us += us; }
 
 static void test_bus(void)
@@ -289,16 +293,54 @@ static int press(int ms, int *code)
     return g_ncodes;
 }
 
+static void test_wake(int cause, int release_ms, int expected, bool quick)
+{
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        g_oem.quick_start = quick;
+        if (cause == OEM_WAKE_COLD) g_reset = ESP_RST_POWERON;
+        g_now_us = 700000;
+        g_btn_level = release_ms == 0;
+        oem_button_init(cause);
+        if (release_ms) {
+            advance_ms(release_ms - 700);
+            btn(1);
+        }
+        if (cause == OEM_WAKE_MOTION && !release_ms) {
+            if (g_ncodes) _exit(1);
+            btn(0); advance_ms(100); btn(1);
+        }
+        advance_ms(9000);
+        _exit(g_ncodes != expected || (expected && g_codes[0] != 0) || g_ev || g_uiev);
+    }
+    int status = 0;
+    CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "wake %d, release at %d ms: expected %d queued taps", cause, release_ms, expected);
+}
+
 static void test_button(void)
 {
     printf("button\n");
     int code;
+    test_wake(OEM_WAKE_BUTTON, 0, 1, true);
+    test_wake(OEM_WAKE_BUTTON, 900, 1, true);
+    test_wake(OEM_WAKE_BUTTON, 1500, 0, true);
+    test_wake(OEM_WAKE_BUTTON, 900, 0, false);
+    test_wake(OEM_WAKE_MOTION, 0, 1, true);
+    test_wake(OEM_WAKE_MOTION, 0, 0, false);
+    test_wake(OEM_WAKE_MOTION, 730, 0, true);
+    test_wake(OEM_WAKE_MOTION, 950, 1, true);
+    test_wake(OEM_WAKE_CHARGER, 0, 0, true);
+    test_wake(OEM_WAKE_COLD, 0, 0, true);
+    test_wake(OEM_WAKE_COLD, 950, 0, true);
     // The driver comes up 0.7 s into a boot whose waking press is still held (not stock:
     // only the 8 s factory-reset hold counts such a press, from the boot).
     g_oem.init_ok = 0;
     g_now_us = 700000;
     g_btn_level = 0;
-    oem_button_init();
+    g_oem.quick_start = true;
+    oem_button_init(OEM_WAKE_BUTTON);
     CHECK(g_isr[HW_PIN_BUTTON] != NULL && g_ntimers == 5, "ISR installed, 5 timers created (%d)", g_ntimers);
     advance_ms(500); g_oem.init_ok = 5;                    // the brush logic is up at 1.2 s
     advance_ms(6700);                                      // 7.9 s since the boot
@@ -307,12 +349,8 @@ static void test_button(void)
     CHECK(g_ncodes == 1 && g_codes[0] == 4 && g_uiev == OEM_UIEV_FACTORY, "held from the boot for 8 s: factory reset (%d)", g_ncodes);
     btn(1); advance_ms(100);
     CHECK(g_ncodes == 1, "its release adds nothing (%d)", g_ncodes);
-    g_oem.init_ok = 0;
+    g_oem.quick_start = false;
     btn_reset();
-
-    btn(0); advance_ms(300); btn(1); advance_ms(100);
-    CHECK(g_ncodes == 0 && g_ev == 0, "edges before init_ok are ignored");
-    g_oem.init_ok = 5;
 
     CHECK(press(300, &code) == 1 && code == 0 && g_ev == OEM_EV_BUTTON, "300 ms: short press (n %d, code %d)", g_ncodes, code);
     CHECK(press(79, &code) == 0, "79 ms: nothing");

@@ -4,7 +4,7 @@
 // CHECK().
 //   cc -std=gnu11 -Wall -Wextra -Imain re/tools/uisim/sim_ui.c main/oem_ui.c main/ui_render.c -o sim_ui
 //   sim_ui res.bin outdir            (res.bin: picture partition dump, or the stand-in from mkres.py)
-//   for g in a_wake b_ring c_side d_brush e_mode5 f_batt g_info h_lock i_ota j_misc k_guard l_apcode; do
+//   for g in a_wake b_ring c_side d_brush e_mode5 f_batt g_info h_lock i_ota j_misc k_guard l_apcode m_quick; do
 //       python3 re/tools/uisim/sheet.py outdir/sheet_$g.png outdir/${g}_*.ppm; done
 // Exit status is non-zero when a CHECK fails.
 #include <stdarg.h>
@@ -74,7 +74,7 @@ void oem_set_mode(uint8_t m) { g_oem.profile[6] = g_oem.profile[7] = m; }
 static void show_mode_page(void)
 {
     static const uint8_t MODE_SCREEN[6] = { 81, 79, 77, 76, 78, 80 };
-    uint8_t scr = MODE_SCREEN[oem_mode() > 5 ? 5 : oem_mode()];
+    uint8_t scr = g_oem.quick_start ? 80 : MODE_SCREEN[oem_mode() > 5 ? 5 : oem_mode()];
     uint8_t sub = g_oem.profile[2] ? 4 : (g_oem.profile[1] == 1 && (g_oem.tod_sub == 2 || g_oem.tod_sub == 3)) ? g_oem.tod_sub : 1;
     oem_show(scr, scr == 81 ? &sub : NULL, scr == 81);
 }
@@ -571,6 +571,76 @@ int main(int argc, char **argv)
     { int b = s_blits; run(100); CHECK(s_blits > b); }         // and gone with the AP
     CHECK(memcmp(plain, s_panel, sizeof plain) == 0);          // the mode page as it was
     snap("80_no_code");
+
+    group("m_quick");
+    reset_world();
+    g_oem.quick_start = true;
+    oem_set_mode(2);
+    show(80, -1);
+    run(50);  // Let the first status-icon update run before comparing frames.
+    snap("start");
+    CHECK(px(40, 55) && px(33, 120) == 0xffff);
+    CHECK(px(11, 26) == 0x37d6 && px(37, 25) == 0xffff && px(59, 25) == 0xffff);
+    memcpy(plain, s_panel, sizeof plain);
+    g_oem.batt_pct = 100; run(50); snap("full");
+    CHECK(px(5, 26) == 0x37d6 && px(19, 29) == 0x37d6 && px(33, 25) == 0xffff);
+    g_oem.batt_pct = 10; run(50);
+    CHECK(px(11, 26) == 0xfba0 && px(17, 26) == 0xfba0);
+    g_oem.batt_pct = 7; run(50); snap("low");
+    CHECK(!px(11, 26) && px(17, 26) == 0xfba0 && px(41, 25) == 0xffff);
+    g_oem.batt_pct = 0; run(50);
+    CHECK(px(17, 26) == 0xfba0 && !px(20, 29) && px(43, 25) == 0xffff);
+    g_oem.batt_pct = 101; run(50);
+    CHECK(!px(17, 26) && !px(43, 25) && !px(5, 26));
+    g_oem.batt_pct = 7; run(50);
+    g_oem.batt_fault = 1; run(50); snap("unknown");
+    CHECK(!px(17, 26) && !px(41, 25) && px(40, 55));
+    g_oem.batt_fault = 0; g_oem.batt_pct = 80; run(50);
+    CHECK(!memcmp(plain, s_panel, sizeof plain));
+    post(7); post(8); post(9); post(10);
+    CHECK(!g_oem.subpage && oem_ui_now() == 80 && oem_mode() == 2);
+    CHECK(memcmp(plain, s_panel, sizeof plain) == 0);
+    s_ap_code = "012345678";
+    run(100);
+    CHECK(px(10, 27) == 0xffff && !px(35, 55) && !px(37, 25));
+    s_ap_code = NULL;
+    run(100);
+    CHECK(memcmp(plain, s_panel, sizeof plain) == 0);
+    oem_set_mode(5);
+    s_rtc.strength = 5;
+    g_oem.gear = 32;
+    g_oem.session_active = g_oem.running = 1;
+    g_oem.stop_delay = 200;
+    show(82, 1);
+    uint8_t normal[UI_FB_BYTES];
+    memcpy(normal, s_panel, sizeof normal);
+    g_oem.quick_level = 5;
+    show(82, 1); snap("timer");
+    CHECK(px(11, 26) == 0x37d6 && px(37, 25) == 0xffff);
+    CHECK(!memcmp(normal + 2 * UI_W * 41, s_panel + 2 * UI_W * 41, 2 * UI_W * (UI_H - 41)));
+    g_oem.done_s = 2; show(82, 1);
+    CHECK(px(11, 26) == 0x37d6);
+    short_press(); pump();
+    CHECK(oem_ui_now() == 101 && !g_oem.running);
+    uint8_t paused[UI_FB_BYTES];
+    memcpy(paused, s_panel, sizeof paused);
+    g_oem.batt_pct = 7; show(101, 0);
+    CHECK(!memcmp(paused, s_panel, sizeof paused));
+    short_press(); pump();
+    CHECK(oem_ui_now() == 82 && g_oem.done_s == 2 && px(17, 26) == 0xfba0);
+    g_oem.batt_pct = 80;
+    g_oem.done_s = 3; show(82, 1);
+    CHECK(!memcmp(normal, s_panel, 2 * UI_W * 120));
+    post(8);
+    CHECK(g_oem.now_ui == 82 && s_rtc.strength == 5);
+    g_oem.running = g_oem.stop_delay = 0;
+    show(101, 0);
+    post(10);
+    g_oem.quick_level = 0;
+    CHECK(!g_oem.session_active && g_oem.now_ui == 80 && !memcmp(plain, s_panel, sizeof plain));
+    g_oem.quick_start = false;
+    show(80, -1); post(10);
+    CHECK(g_oem.now_ui == 79 && oem_mode() == 1);
 
     printf("%d checks, %d failed, %d blits\n", s_checks, s_fail, s_blits);
     return s_fail != 0;

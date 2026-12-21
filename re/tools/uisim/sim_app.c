@@ -214,7 +214,7 @@ void oem_ui_set_enabled(bool on) { g_ui_enabled = on; }
 void oem_ui_lock_button(int arg) { tr("ui lock_button(%d)", arg); }
 void oem_ui_page_back(void) { tr("ui page_back"); g_oem.subpage = 0; }
 bool oem_ui_swipe_allowed(void) { return true; }
-void oem_ui_page_reset(void) { tr("ui page_reset"); }
+void oem_ui_page_reset(void) { tr("ui page_reset"); g_oem.subpage = 0; }
 
 // ---- fake LEDs ------------------------------------------------------------------------------
 // State per LED; a request with a script (anim 0..3) blocks other requests until the
@@ -313,7 +313,7 @@ void oem_touch_step(void)
 }
 void oem_touch_tick_10ms(void) { g_touch_ticks++; }
 void oem_gesture_end(void) {}
-void oem_button_init(void) {}
+void oem_button_init(int wake_cause) { (void)wake_cause; }
 void oem_pressure_init(void) {}
 void oem_pressure_start(void)
 {
@@ -1340,7 +1340,262 @@ static void sc_web_ota(void)
     expect("DEEP SLEEP", s1);                                // at the end of the window that was running
 }
 
+static void check_quick_start(int m)
+{
+    CHECK(g_oem.running && g_oem.session_active && g_oem.now_ui == 82, "brushing screen");
+    CHECK(oem_mode() == 5, "mode 5");
+    CHECK(g_oem.quick_level == 5 && g_oem.gear == 32 && g_oem.total_s == 300, "level 5, normal duration");
+    CHECK(!g_touch_irq && count("event SESSION_START", m) == 1, "one start, touch off");
+    CHECK(!g_script && g_led[4] == 0, "wake animation ended, backlight on");
+    expect_none("ui post 87", m);
+}
+
+static void sc_quick_boot(void)
+{
+    g_oem.quick_start = true;
+    g_have_pressure = true;
+    g_rtc.strength = 1;
+    oem_button_push(0);                          // waking tap queued by the driver
+    boot(2, 80, OEM_WAKE_BUTTON);
+    oem_set_mode(2);
+    run_until(500);
+    expect_none("motor gear", 0);
+    run_until(1000);
+    check_quick_start(0);
+    CHECK(g_oem.motor_state == 0 && g_motor_gear == 49, "hum until contact");
+    g_force = 80; g_force_wobble = 20;
+    run_until(2000);
+    CHECK(g_oem.motor_state == 1 && g_motor_gear == 32, "full strength on contact");
+    g_force = 500; g_force_wobble = 0;
+    run_until(2100);
+    expect("motor gear 32 [duty halved]", 0);
+    press(0);
+    CHECK(!g_oem.running && g_oem.now_ui == 101, "next press pauses");
+    press(0);
+    CHECK(g_oem.running && g_oem.gear == 32 && count("event SESSION_START", 0) == 1, "resume, no restart");
+}
+
+static void sc_quick_idle(void)
+{
+    g_oem.quick_start = true;
+    boot(2, 80, OEM_WAKE_MOTION);
+    CHECK(g_oem.now_ui == 80, "motion wake shows the fixed start screen");
+    run_until(8000);
+    expect_none("motor gear", 0);
+    oem_remote_mode(3); run_ms(50);
+    CHECK(g_oem.now_ui == 80 && oem_mode() == 3, "remote profile does not replace the start screen");
+    g_rtc.strength = 2;
+    press(0);
+    check_quick_start(0);
+    expect("motor gear 32", 0);
+    run_ms(2000);
+    press(0);
+    CHECK(nvs_blob("user_config")[19] == 3, "pause saves the selected profile");
+    ui_swipe_quit(80);
+    run_ms(500);
+    CHECK(g_rtc.strength == 2 && !g_oem.quick_level && oem_mode() == 3, "original profile restored");
+    int m = mark();
+    oem_remote_brushing(true); run_ms(100);
+    CHECK(g_oem.running && g_oem.gear == 50, "remote start uses mode 3");
+    press(0); press(0);
+    CHECK(g_oem.running && g_oem.gear == 50, "button resume keeps the remote profile");
+    oem_remote_brushing(false); run_ms(500);
+    oem_remote_mode(5); oem_remote_strength(1); oem_remote_brushing(true); run_ms(100);
+    expect_none("ui post 87", m);
+    CHECK(g_oem.gear == 51, "remote mode 5 keeps the selected intensity");
+}
+
+static void sc_quick_settings(void)
+{
+    boot(2, 80, OEM_WAKE_COLD);
+    run_until(7000);
+    ui_select_mode(2);
+    g_oem.subpage = 1;
+    oem_show(96, NULL, 0);
+    oem_set_quick_start(true);
+    CHECK(g_oem.now_ui == 80 && !g_oem.subpage && oem_mode() == 2, "enable from a side page");
+    g_touch_irq = false; g_touch = 1;
+    press(0);
+    oem_set_quick_start(false);
+    g_touch = 5; g_touch_irq = true; run_ms(100);
+    CHECK(!g_oem.session_active && g_oem.now_ui == 77, "disable cancels a pending tap and restores mode 2");
+    expect_none("motor gear", 0);
+    ui_select_mode(5);
+    g_rtc.strength = 2;
+    press(0);
+    CHECK(g_oem.now_ui == 87 && g_oem.gear == 52, "manual mode 5 offers intensity again");
+    oem_set_quick_start(true);
+    CHECK(g_oem.running && g_oem.now_ui == 87 && g_oem.gear == 52, "enabling leaves this session alone");
+    press(0);
+    oem_set_quick_start(false);
+    CHECK(!g_oem.running && g_oem.now_ui == 101, "changing the option keeps the pause");
+    oem_set_quick_start(true);
+    press(0);
+    CHECK(g_oem.running && g_oem.gear == 52, "resume keeps the previous intensity");
+    press(0); ui_swipe_quit(80); run_ms(500);
+    int m = mark();
+    oem_show_score(90);
+    press(0);
+    check_quick_start(m);
+}
+
+static void sc_quick_web(void)
+{
+    oem_set_quick_start(true);
+    boot(2, 80, OEM_WAKE_COLD);
+    run_until(7000);
+    oem_remote_mode(3); oem_remote_strength(1);
+    oem_remote_quick_start(); run_ms(100);
+    check_quick_start(0);
+    press(0);
+    oem_remote_quick_start(); run_ms(100);
+    CHECK(g_oem.running && count("event SESSION_START", 0) == 1, "web start resumes a pause");
+    oem_remote_brushing(false); run_ms(500);
+    CHECK(oem_mode() == 3 && g_rtc.strength == 1, "web preset does not replace manual choices");
+    int m = mark();
+    oem_remote_quick_start();
+    oem_set_quick_start(false);
+    run_ms(100);
+    expect_none("event SESSION_START", m);
+}
+
+static void sc_quick_info_sleep(void)
+{
+    oem_set_quick_start(true);
+    boot(2, 80, OEM_WAKE_COLD);
+    run_until(7000);
+    press(3);
+    run_ms(32000);
+    CHECK(g_oem.asleep && g_oem.now_ui == 92, "screen went dark on the info page");
+    press(0); run_ms(500);
+    check_quick_start(0);
+}
+
+static void sc_quick_empty(void)
+{
+    oem_set_quick_start(true);
+    boot(2, 80, OEM_WAKE_COLD);
+    run_until(38000);
+    CHECK(g_oem.asleep, "screen off");
+    g_oem.batt_pct = 0;
+    press(0); run_ms(200);
+    CHECK(!g_oem.asleep && g_ui_enabled && g_oem.now_ui == 94, "wake shows the empty battery");
+    expect_none("event SESSION_START", 0);
+}
+
+static void sc_quick_sleep(void)
+{
+    g_oem.quick_start = true;
+    boot(2, 80, OEM_WAKE_COLD);
+    run_until(36100);
+    CHECK(g_oem.asleep && !g_oem.wake_gate, "display fading");
+    g_oem.subpage = 1;
+    press(0);
+    run_until(37000);
+    check_quick_start(0);
+    press(0);
+    CHECK(!g_oem.running && !g_oem.subpage, "stale page does not consume pause");
+    ui_swipe_quit(80);
+    run_until(50000);
+    CHECK(g_oem.asleep && g_oem.wake_gate == 5, "display off");
+    int m = mark();
+    hal_event_post(OEM_EV_BLE_TIMEOUT);          // the sleep deadline coincides with the tap
+    press(0);
+    run_ms(500);
+    check_quick_start(m);
+}
+
+static void sc_quick_dock(void)
+{
+    g_oem.quick_start = true;
+    g_charger = true;
+    boot(2, 80, OEM_WAKE_CHARGER);
+    run_until(800);
+    press(0);
+    run_until(40000);
+    press(0);
+    expect_none("motor gear", 0);
+    g_oem.subpage = 1;
+    g_charger = false;
+    run_ms(100);
+    press(0);
+    run_ms(500);
+    expect_none("motor gear", 0);
+    run_ms(6000);
+    check_quick_start(0);
+    press(0);
+    CHECK(!g_oem.running && !g_oem.subpage, "first press after undocking pauses");
+}
+
+static void sc_quick_wake_guards(void)
+{
+    g_oem.quick_start = true;
+    boot(2, 80, OEM_WAKE_COLD);
+    run_until(7000);
+    for (int code = 1; code <= 4; code++) press(code);
+    run_until(40000);
+    CHECK(g_oem.asleep, "screen off");
+    g_oem.subpage = 1;
+    hal_event_post(OEM_EV_MOTION);
+    run_ms(400);
+    CHECK(!g_oem.asleep && !g_oem.subpage, "motion wakes to a fresh page");
+    expect_none("motor gear", 0);
+    press(0);
+    check_quick_start(0);
+}
+
+static void sc_quick_dock_glitch(void)
+{
+    g_oem.quick_start = true;
+    boot(2, 80, OEM_WAKE_COLD);
+    run_until(36100);
+    g_charger = true;
+    run_until(40000);
+    CHECK(g_oem.asleep && g_oem.power_state == OEM_PWR_CHARGING, "asleep on dock");
+    g_charger = false;
+    press(0);
+    g_charger = true;
+    run_ms(4000);
+    expect("ui post 120", 0);
+    expect_none("motor gear", 0);
+    CHECK(!g_oem.asleep && !g_oem.session_active, "brief pin change only wakes the dock screen");
+}
+
+static void sc_quick_cancel(void)
+{
+    g_oem.quick_start = true;
+    boot(2, 80, OEM_WAKE_COLD);
+    run_until(8000);
+    g_touch_irq = false; g_touch = 1;
+    press(0); press(0);
+    g_touch = 5; run_ms(100);
+    g_touch = 1; press(0); g_oem.ota = 1; run_ms(100);
+    g_oem.ota = 0; g_touch = 5; run_ms(100);
+    g_touch = 1; press(0); oem_remote_brushing(false); run_ms(100);
+    g_touch = 5; run_ms(100);
+    g_touch = 1; press(0); run_ms(3100);
+    oem_remote_quick_start(); run_ms(3100);
+    g_touch = 5; run_ms(100);
+    g_oem.batt_pct = 0; press(0);
+    CHECK(g_oem.now_ui == 94, "empty battery warning on the handle");
+    oem_show_main(); oem_remote_quick_start(); run_ms(100);
+    CHECK(g_oem.now_ui == 94, "empty battery warning on web start");
+    expect_none("motor gear", 0);
+    CHECK(!g_oem.session_active, "cancelled and blocked presses never start later");
+}
+
 static const struct { const char *name; void (*fn)(void); const char *title; } SCEN[] = {
+    { "quick_empty", sc_quick_empty, "empty battery during screen off" },
+    { "quick_info_sleep", sc_quick_info_sleep, "one press after the info screen goes dark" },
+    { "quick_settings", sc_quick_settings, "change settings while idle, waiting, brushing and paused" },
+    { "quick_web", sc_quick_web, "web start uses the same preset, resume and cancellation" },
+    { "quick_boot", sc_quick_boot, "deep sleep button, contact, pressure, pause and resume" },
+    { "quick_idle", sc_quick_idle, "motion wake, handle vs remote profile" },
+    { "quick_sleep", sc_quick_sleep, "one press during fade or screen off" },
+    { "quick_dock", sc_quick_dock, "dock interlock and removal debounce" },
+    { "quick_dock_glitch", sc_quick_dock_glitch, "brief loss of dock signal during a press" },
+    { "quick_wake_guards", sc_quick_wake_guards, "long holds and motion wake" },
+    { "quick_cancel", sc_quick_cancel, "cancel, update, remote stop, timeout and empty battery" },
     { "boot_idle_sleep", sc_boot_idle_sleep, "cold boot -> wake screen -> mode page -> idle -> screen off -> BLE window -> deep sleep" },
     { "net_activity", sc_net_activity, "client activity keeps the brush in the screen-off stage" },
     { "no_ssid_window", sc_no_ssid_window, "no Wi-Fi configured: 120 s window" },
