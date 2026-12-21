@@ -1,10 +1,21 @@
-# Oclean X Ultra 20 — custom firmware (ESP32-S3)
+# Oclean X Ultra 20 custom firmware (ESP32-S3)
 
 Replacement firmware for the Oclean X Ultra 20 that re-implements the stock (OEM)
 behaviour — the picture-based screen with its pages, touch swipes, brushing modes,
 intensity, LEDs, charging display and automatic sleep / wake — and adds Wi-Fi, a web UI
 and MQTT / Home Assistant. The OEM behaviour was recovered by decompiling
 the stock image; the specs are in `re/spec/`.
+
+## One-press start
+
+By default, one short press starts **Intensive at level 5** without a menu.
+The battery percentage appears on the start screen and above the brushing
+timer until it reaches **0:03**. The battery icon turns orange at 10% or less.
+Press again to pause or resume. Even a brief press can start brushing from deep sleep.
+
+To restore mode and intensity selection, open **Brush Config**, uncheck
+**One-press start** and click **Save**. The setting survives restarts and
+leaves the current session and MQTT selection unchanged.
 
 ## Status
 
@@ -20,11 +31,13 @@ screen, the LED patterns, and the motor feel per mode. The web UI's Logs tab and
 Brush-tab diagnostics (touch state, force value, motor state, current screen id) are the
 window into those without a serial port.
 
-Stock behaviour that is **not** a fault: the brush turns its screen off about 36 s after a
-wake and deep-sleeps ~30 s later (wake it with the button, a pick-up, or the charger;
-loading the web page restarts the window); on the charger it never sleeps and only the
-backlight times out; the clock page is empty without weather data. Set the time zone once
-in Settings.
+On battery, the screen normally goes dark after about 36 s. Wi-Fi disconnects
+when the brush enters deep sleep about 30 s later. Pick it up to wake it.
+On the charger, only the backlight times out. Wi-Fi power saving is off (the
+radio stays on), so the web UI answers the first request after an idle gap
+without a modem-sleep delay.
+
+Set the time zone in **Settings**. The clock page stays blank without weather data.
 
 ## Screenshots
 
@@ -33,7 +46,7 @@ in Settings.
 <table>
 <tr>
 <td width="50%"><img src="docs/web-dashboard.png" alt="Dashboard tab"><br><b>Dashboard</b> — live metrics from the brush: battery and charging, mode and intensity, the current screen id, sensors, Wi-Fi.</td>
-<td width="50%"><img src="docs/web-brush.png" alt="Brush tab"><br><b>Brush</b> — start / stop, mode and intensity (acts like the button and swipes on the handle), plus hardware diagnostics: touch controller state, force sensor, motor, screen. (The picture-backup link in the screenshot moved to the Files tab.)</td>
+<td width="50%"><img src="docs/web-brush.png" alt="Brush tab with one-press start off"><br><b>Brush</b> offers start, stop and diagnostics. Mode and intensity appear when one-press start is off.</td>
 </tr>
 <tr>
 <td><img src="docs/web-logs.png" alt="Logs tab"><br><b>Logs</b> — the live device log over Wi-Fi (no serial port needed): UI frames being composited, touch-controller init, charge enable, the battery gauge.</td>
@@ -41,7 +54,7 @@ in Settings.
 </tr>
 <tr>
 <td><img src="docs/web-firmware.png" alt="Firmware tab"><br><b>Firmware</b> — over-the-air update; the brush shows the OEM update screens while it flashes.</td>
-<td></td>
+<td><img src="docs/web-brush-config.png" alt="Brush Config with One-press start enabled"><br><b>Brush Config</b> saves the start behaviour independently of Wi-Fi and MQTT settings.</td>
 </tr>
 </table>
 
@@ -63,10 +76,9 @@ Head Age sensor are no longer published.)
   battery gauge, charging state and thermal cutoff; idle screen-off, deep sleep and wake on
   button / pick-up / charger. Not ported: voice clips (MP3), the IMU zone tracker (the
   score is time-based until zone data exists), OEM cloud, factory / shop-demo modes.
-- **Web UI** (port 80) — dashboard, Brush tab (start / stop, mode, intensity,
-  diagnostics), MQTT / Wi-Fi / panel settings, firmware update (shows the OEM update
-  screens), live log, read-only copies of the flash partitions (Files tab; nvs only once a
-  web password is set).
+- **Web UI** (port 80) opens **Settings** on first setup and **Dashboard** afterwards.
+  Diagnostics, settings and logs load when you open their tabs. Use **Firmware**
+  for updates and **Files** for partition backups (NVS requires a web password).
   Web password (Settings → Web UI): the brush joins its Wi-Fi network only once one is
   set. Without one (first setup, an update from an older build, after the 8 s hold) it
   comes up as the setup AP instead, where you set it together with the network; then it
@@ -117,6 +129,8 @@ Head Age sensor are no longer published.)
 | Motor | voice coil on I2S0 BCK33 WS47 DOUT34, 24 kHz, right slot; amp enable GPIO48 | |
 
 ## Build
+The web UI uses CMake 3.18 or newer to compress its assets during the build.
+
 ```
 . $IDF_PATH/export.sh        # ESP-IDF v5.1.1
 idf.py set-target esp32s3
@@ -151,17 +165,19 @@ partition table is what the firmware expects. Use app-only updates:
 - **Custom → custom (all updates from here on):** web UI → Firmware tab, or
   `curl -u oclean -H 'Content-Type: application/octet-stream' --data-binary @build/oclean_custom.bin http://<ip>/api/ota`
   (or `oclean_custom.bin` from a release; refused below 20 % battery and while brushing, as
-  stock). curl asks for the web password; with none set, press Enter. The device's IP is DHCP — find it in your router's lease list by its Oclean OUI
-  prefix `e8:06:90:…`, don't assume a fixed address.
-- **Stock → custom (first install only, no UART):** intercept the stock firmware's own
-  cloud OTA check on the LAN and serve `oclean_custom_ota.bin` in place of the cloud image,
-  then reboot the brush so it fetches it. This is the route that installed it; the full
-  method, with the tooling that did it, is in **[`flash/`](flash/README.md)**. A root-free
-  alternative that steers the OTA host over BLE is written up in `re/spec/ble_ota.md`
-  (`ble_ota_flash.py` + `ota_http_server.py`), but it was not needed and is untried on a
-  device — and note its charger-state precondition is unresolved (the cloud-OTA flash that
-  worked was done with the brush docked, which contradicts the BLE write-up; go by what
-  worked).
+  stock). curl asks for the web password; with none set, press Enter. The device's IP is DHCP — find it in your router's lease list (the brush's MAC
+  prefix varies between units, e.g. `b4:3a:45:…` or `e8:06:90:…`), don't assume a fixed address.
+- **Stock → custom (first install only, no UART):** make the stock firmware download
+  `oclean_custom_ota.bin` from you in place of its cloud OTA image. Two ways do this:
+  - **BLE + reverse proxy (Mac-only, no root — used for the first install):**
+    `re/spec/ble_ota_flash.py` writes the brush's `http_domain` over BLE (no pairing) to
+    point it at your machine, then `re/spec/ota_mitm_proxy.py` forwards the brush's traffic
+    to the real Oclean cloud but rewrites the `OTAUpGrade` reply to serve your
+    `oclean_custom_ota.bin` with `isAppDown:true`. Off the charger, the brush auto-downloads
+    at the next idle and flashes with no button press; an `OTAUpReceipt` after a full
+    `SERVE ota.bin` means it took. Background in `re/spec/ble_ota.md`.
+  - **ARP MITM (needs root):** the full LAN-intercept method and its tooling is in
+    **[`flash/`](flash/README.md)**.
 - **Back to stock:** flash the genuine `ota.bin` through `/api/ota`. A web password stays
   in NVS: back on the custom firmware later, it still applies.
 
