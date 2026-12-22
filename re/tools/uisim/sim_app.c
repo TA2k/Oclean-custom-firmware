@@ -1412,11 +1412,11 @@ static void sc_quick_settings(void)
     ui_select_mode(2);
     g_oem.subpage = 1;
     oem_show(96, NULL, 0);
-    oem_set_quick_start(true);
+    oem_set_quick_start(true, 5);
     CHECK(g_oem.now_ui == 80 && !g_oem.subpage && oem_mode() == 2, "enable from a side page");
     g_touch_irq = false; g_touch = 1;
     press(0);
-    oem_set_quick_start(false);
+    oem_set_quick_start(false, 5);
     g_touch = 5; g_touch_irq = true; run_ms(100);
     CHECK(!g_oem.session_active && g_oem.now_ui == 77, "disable cancels a pending tap and restores mode 2");
     expect_none("motor gear", 0);
@@ -1424,12 +1424,12 @@ static void sc_quick_settings(void)
     g_rtc.strength = 2;
     press(0);
     CHECK(g_oem.now_ui == 87 && g_oem.gear == 52, "manual mode 5 offers intensity again");
-    oem_set_quick_start(true);
+    oem_set_quick_start(true, 5);
     CHECK(g_oem.running && g_oem.now_ui == 87 && g_oem.gear == 52, "enabling leaves this session alone");
     press(0);
-    oem_set_quick_start(false);
+    oem_set_quick_start(false, 5);
     CHECK(!g_oem.running && g_oem.now_ui == 101, "changing the option keeps the pause");
-    oem_set_quick_start(true);
+    oem_set_quick_start(true, 5);
     press(0);
     CHECK(g_oem.running && g_oem.gear == 52, "resume keeps the previous intensity");
     press(0); ui_swipe_quit(80); run_ms(500);
@@ -1439,29 +1439,94 @@ static void sc_quick_settings(void)
     check_quick_start(m);
 }
 
+static void sc_quick_intensity(void)
+{
+    static const uint8_t gear[] = { 0, 51, 52, 1, 24, 32 };
+    oem_set_quick_start(true, 2);
+    oem_button_push(0);
+    boot(2, 80, OEM_WAKE_BUTTON);
+    run_until(1000);
+    CHECK(g_oem.quick_level == 2 && g_oem.gear == 52, "button wake uses the saved level");
+    oem_set_quick_start(true, 4);
+    CHECK(g_oem.running && g_oem.quick_level == 2 && g_oem.gear == 52, "save does not change a running session");
+    press(0);
+    oem_set_quick_start(true, 3);
+    press(0);
+    CHECK(g_oem.running && g_oem.gear == 52, "resume keeps the session level");
+    oem_remote_brushing(false); run_ms(500);
+    g_rtc.strength = 4;
+    for (uint8_t i = 1; i <= 5; i++) {
+        oem_set_quick_start(true, i);
+        int m = mark();
+        press(0);
+        CHECK(g_oem.running && g_oem.now_ui == 82 && oem_mode() == 5, "level %u starts Intensive directly", i);
+        CHECK(g_oem.quick_level == i && g_oem.gear == gear[i], "level %u selects gear %u", i, gear[i]);
+        expect_none("ui post 87", m);
+        oem_remote_brushing(false); run_ms(500);
+        CHECK(!g_oem.quick_level && g_rtc.strength == 4, "manual strength survives level %u", i);
+    }
+    int queued = mark();
+    oem_remote_quick_start(5);
+    oem_set_quick_start(true, 2);
+    run_ms(100);
+    CHECK(!g_oem.session_active && !count("event SESSION_START", queued), "stale web start is dropped");
+    oem_remote_quick_start(2); run_ms(100);
+    CHECK(g_oem.running && g_oem.quick_level == 2 && g_oem.gear == 52, "web start uses the saved intensity");
+}
+
+static void sc_quick_level_change(void)
+{
+    oem_set_quick_start(true, 4);
+    boot(2, 80, OEM_WAKE_MOTION);
+    run_until(7000);
+    g_oem.subpage = 1;
+    oem_show(96, NULL, 0);
+    int m = mark();
+    oem_set_quick_start(true, 3);
+    CHECK(g_oem.now_ui == 96 && g_oem.subpage, "level change leaves the side page open");
+    expect_none("ui post", m);
+    oem_ui_page_reset();
+    oem_show_main();
+    m = mark();
+    oem_set_quick_start(true, 2);
+    expect("ui post 80", m);
+    g_touch_irq = false; g_touch = 1;
+    press(0);
+    CHECK(!g_oem.session_active, "waiting for touch init");
+    oem_set_quick_start(true, 5);
+    g_touch = 5; g_touch_irq = true; run_ms(100);
+    CHECK(g_oem.running && g_oem.gear == 52, "the pending press keeps its original level");
+    press(0);
+    oem_set_quick_start(true, 1);
+    run_ms(31000);
+    CHECK(!g_oem.session_active && !g_oem.quick_level, "pause expired");
+    press(0);
+    CHECK(g_oem.running && g_oem.gear == 51, "the next press uses the new level");
+}
+
 static void sc_quick_web(void)
 {
-    oem_set_quick_start(true);
+    oem_set_quick_start(true, 5);
     boot(2, 80, OEM_WAKE_COLD);
     run_until(7000);
     oem_remote_mode(3); oem_remote_strength(1);
-    oem_remote_quick_start(); run_ms(100);
+    oem_remote_quick_start(5); run_ms(100);
     check_quick_start(0);
     press(0);
-    oem_remote_quick_start(); run_ms(100);
+    oem_remote_quick_start(5); run_ms(100);
     CHECK(g_oem.running && count("event SESSION_START", 0) == 1, "web start resumes a pause");
     oem_remote_brushing(false); run_ms(500);
     CHECK(oem_mode() == 3 && g_rtc.strength == 1, "web preset does not replace manual choices");
     int m = mark();
-    oem_remote_quick_start();
-    oem_set_quick_start(false);
+    oem_remote_quick_start(5);
+    oem_set_quick_start(false, 5);
     run_ms(100);
     expect_none("event SESSION_START", m);
 }
 
 static void sc_quick_info_sleep(void)
 {
-    oem_set_quick_start(true);
+    oem_set_quick_start(true, 5);
     boot(2, 80, OEM_WAKE_COLD);
     run_until(7000);
     press(3);
@@ -1473,7 +1538,7 @@ static void sc_quick_info_sleep(void)
 
 static void sc_quick_empty(void)
 {
-    oem_set_quick_start(true);
+    oem_set_quick_start(true, 5);
     boot(2, 80, OEM_WAKE_COLD);
     run_until(38000);
     CHECK(g_oem.asleep, "screen off");
@@ -1574,11 +1639,11 @@ static void sc_quick_cancel(void)
     g_touch = 1; press(0); oem_remote_brushing(false); run_ms(100);
     g_touch = 5; run_ms(100);
     g_touch = 1; press(0); run_ms(3100);
-    oem_remote_quick_start(); run_ms(3100);
+    oem_remote_quick_start(5); run_ms(3100);
     g_touch = 5; run_ms(100);
     g_oem.batt_pct = 0; press(0);
     CHECK(g_oem.now_ui == 94, "empty battery warning on the handle");
-    oem_show_main(); oem_remote_quick_start(); run_ms(100);
+    oem_show_main(); oem_remote_quick_start(5); run_ms(100);
     CHECK(g_oem.now_ui == 94, "empty battery warning on web start");
     expect_none("motor gear", 0);
     CHECK(!g_oem.session_active, "cancelled and blocked presses never start later");
@@ -1588,6 +1653,8 @@ static const struct { const char *name; void (*fn)(void); const char *title; } S
     { "quick_empty", sc_quick_empty, "empty battery during screen off" },
     { "quick_info_sleep", sc_quick_info_sleep, "one press after the info screen goes dark" },
     { "quick_settings", sc_quick_settings, "change settings while idle, waiting, brushing and paused" },
+    { "quick_intensity", sc_quick_intensity, "one-press intensity, all five levels and live changes" },
+    { "quick_level_change", sc_quick_level_change, "level changes on side pages, during wake and during pause" },
     { "quick_web", sc_quick_web, "web start uses the same preset, resume and cancellation" },
     { "quick_boot", sc_quick_boot, "deep sleep button, contact, pressure, pause and resume" },
     { "quick_idle", sc_quick_idle, "motion wake, handle vs remote profile" },

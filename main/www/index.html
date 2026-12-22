@@ -74,7 +74,17 @@
   <h2>Brush Config</h2>
   <form id="brushConfigForm">
     <label class="chk"><input type="checkbox" name="quick_start" aria-describedby="quickHint" disabled> One-press start</label>
-    <small id="quickHint">One short press starts Intensive at level 5. Turn this off to choose a mode and intensity on the handle.</small>
+    <small id="quickHint">One short press starts Intensive. Turn this off to choose a mode and intensity on the handle.</small>
+    <fieldset id="quickLevels" disabled>
+      <legend>Intensity</legend>
+      <div>
+        <label><input type="radio" name="quick_strength" value="1"><span>1</span></label>
+        <label><input type="radio" name="quick_strength" value="2"><span>2</span></label>
+        <label><input type="radio" name="quick_strength" value="3"><span>3</span></label>
+        <label><input type="radio" name="quick_strength" value="4"><span>4</span></label>
+        <label><input type="radio" name="quick_strength" value="5"><span>5</span></label>
+      </div>
+    </fieldset>
     <div class="row">
       <button type="submit" disabled>Save</button>
       <span id="quickMsg" role="status"></span>

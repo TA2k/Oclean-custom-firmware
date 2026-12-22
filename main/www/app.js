@@ -86,30 +86,40 @@ function renderMetrics(j){
 
 // ---- brush configuration ----
 const quickForm = $("#brushConfigForm"), quickInput = quickForm.elements.quick_start;
+const quickLevels = $("#quickLevels"), quickChoice = quickForm.elements.quick_strength;
 const quickSave = $("button", quickForm), quickMsg = $("#quickMsg");
-let quickStart, saving = false, saveRevision = 0;
-function setQuickStart(value){
-  quickStart = quickInput.checked = value;
-  quickInput.disabled = quickSave.disabled = false;
+let quickStart, quickStrength, saving = false, saveRevision = 0;
+function updateQuickControls(){
+  quickInput.disabled = quickSave.disabled = saving || quickStart === undefined;
+  quickLevels.disabled = quickInput.disabled || !quickInput.checked;
+}
+function setQuickStart(enabled, strength){
+  if (quickStart === undefined || quickInput.checked === quickStart) quickInput.checked = enabled;
+  if (quickStrength === undefined || Number(quickChoice.value) === quickStrength) quickChoice.value = String(strength);
+  quickStart = enabled;
+  quickStrength = strength;
+  updateQuickControls();
   if (activeTab === "brush" && statusData) tabs.brush?.render(statusData);
 }
-quickInput.onchange = () => { quickMsg.textContent = ""; };
+quickForm.onchange = () => { quickMsg.textContent = ""; updateQuickControls(); };
 quickForm.onsubmit = async e => {
   e.preventDefault();
   if (quickSave.disabled) return;
-  const value = quickInput.checked;
-  saving = quickInput.disabled = quickSave.disabled = true;
+  const enabled = quickInput.checked, strength = Number(quickChoice.value);
+  saving = true;
+  updateQuickControls();
   quickMsg.textContent = "Saving…";
   try {
-    const r = await postJson("/api/config", {quick_start:value});
+    const r = await postJson("/api/config", {quick_start:enabled, quick_strength:strength});
     if (!r.ok || !(await r.json()).saved) throw new Error();
-    setQuickStart(value);
+    setQuickStart(enabled, strength);
     quickMsg.textContent = "Saved";
   } catch {
     quickMsg.textContent = "Save failed. Try again.";
   } finally {
     saveRevision++;
-    saving = quickInput.disabled = quickSave.disabled = false;
+    saving = false;
+    updateQuickControls();
   }
 };
 
@@ -166,8 +176,10 @@ async function refresh(){
     if (LOCKED) return;
     opening = false;
     if (j.setup_required && !navigation) openTab("settings");
-    if (!saving && revision === saveRevision && typeof j.quick_start === "boolean" && j.quick_start !== quickStart){
-      setQuickStart(j.quick_start);
+    if (!saving && revision === saveRevision && typeof j.quick_start === "boolean" &&
+        Number.isInteger(j.quick_strength) && j.quick_strength >= 1 && j.quick_strength <= 5 &&
+        (j.quick_start !== quickStart || j.quick_strength !== quickStrength)){
+      setQuickStart(j.quick_start, j.quick_strength);
       quickMsg.textContent = "";
     }
     $("#conn").textContent = (j.wifi_connected?"Wi-Fi":"AP") + (j.mqtt_connected?" · MQTT":"") + (j.ble_connected?" · BLE":"") + (j.safe_mode?" · SAFE MODE":"") + (j.oem_pictures?"":" · no OEM pictures");

@@ -46,7 +46,8 @@ typedef struct {
     uint16_t batt_mv;         //             L  filtered battery millivolts
     uint8_t  wake_gate;       // 0x3fc9f308  A  5 after the screen-off sequence ran
     uint8_t  init_ok;         // 0x3fc9f309  A  5 once the main task is up
-    bool     quick_start;     // A  one-press start at level 5
+    bool     quick_start;
+    uint8_t  quick_strength;  // A  saved level for the next one-press session
 
     // ---- modes of operation
     uint8_t  ota;             // 0x3fca4194  A  non-zero while a firmware update runs (set by the web OTA too)

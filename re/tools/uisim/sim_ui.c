@@ -575,6 +575,7 @@ int main(int argc, char **argv)
     group("m_quick");
     reset_world();
     g_oem.quick_start = true;
+    g_oem.quick_strength = 5;
     oem_set_mode(2);
     show(80, -1);
     run(50);  // Let the first status-icon update run before comparing frames.
@@ -582,6 +583,16 @@ int main(int argc, char **argv)
     CHECK(px(40, 55) && px(33, 120) == 0xffff);
     CHECK(px(11, 26) == 0x37d6 && px(37, 25) == 0xffff && px(59, 25) == 0xffff);
     memcpy(plain, s_panel, sizeof plain);
+    g_oem.quick_strength = 1; show(80, -1);
+    CHECK(px(40, 123) == 0xffff && !px(33, 123) && !px(47, 123));
+    g_oem.quick_strength = 2; show(80, -1); snap("level_2");
+    CHECK(!px(33, 123) && px(47, 123) == 0xffff && px(33, 141) == 0xffff);
+    CHECK(!memcmp(plain, s_panel, 2 * UI_W * 119));
+    g_oem.quick_strength = 3; show(80, -1);
+    CHECK(!px(33, 123) && !px(33, 141) && px(47, 141) == 0xffff && px(40, 132) == 0xffff);
+    g_oem.quick_strength = 4; show(80, -1);
+    CHECK(px(33, 123) == 0xffff && px(47, 123) == 0xffff && !px(40, 120));
+    g_oem.quick_strength = 5; show(80, -1);
     g_oem.batt_pct = 100; run(50); snap("full");
     CHECK(px(5, 26) == 0x37d6 && px(19, 29) == 0x37d6 && px(33, 25) == 0xffff);
     g_oem.batt_pct = 10; run(50);

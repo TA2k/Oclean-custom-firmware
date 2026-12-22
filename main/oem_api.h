@@ -40,7 +40,7 @@ void    oem_ui_page_back(void);
 // ===================================================================================
 void    oem_app_boot(int wake_cause);             // 0x4201cc40 up to the event loop
 void    oem_app_handle(uint32_t event_bits);      // one pass of the 0x4201cc40 loop body
-void    oem_set_quick_start(bool enabled);
+void    oem_set_quick_start(bool enabled, uint8_t strength);
 void    oem_button_push(uint8_t code);            // called by the button driver before posting OEM_EV_BUTTON
                                                   // code: 0 short, 1 = 2 s, 2 = 3 s, 3 = 5 s, 4 = 8 s
 // idle timer ("sleep monitoring")
@@ -67,7 +67,7 @@ void    oem_leave_show_mode(void);                // 0x4201a9a0
 // Custom additions: commands from the web UI / MQTT / BLE. Thread-safe; they queue
 // the command and post OEM_EV_REMOTE, the main task executes it.
 void    oem_remote_brushing(bool on);             // start the selected profile, resume or stop
-void    oem_remote_quick_start(void);
+void    oem_remote_quick_start(uint8_t strength);
 void    oem_remote_mode(uint8_t mode);            // 0..5
 void    oem_remote_strength(uint8_t level);       // 1..5
 void    oem_net_activity(void);                   // a client is using the web UI / BLE: keep the brush up

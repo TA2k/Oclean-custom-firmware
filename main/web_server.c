@@ -326,11 +326,14 @@ static esp_err_t h_status(httpd_req_t *r)
     if (brush_app_running()) {
         hal_lock();
         bool quick = g_oem.quick_start;
+        uint8_t strength = g_oem.quick_strength;
         hal_unlock();
         cJSON_AddBoolToObject(o, "quick_start", quick);
+        cJSON_AddNumberToObject(o, "quick_strength", strength);
     } else if (opening) {
         app_config_t c; config_load(&c);
         cJSON_AddBoolToObject(o, "quick_start", c.quick_start);
+        cJSON_AddNumberToObject(o, "quick_strength", c.quick_strength);
     }
     if (dashboard || compact) {
         send_json(r, o);
@@ -371,6 +374,11 @@ static esp_err_t h_status(httpd_req_t *r)
     return ESP_OK;
 }
 
+static bool valid_quick_strength(const cJSON *v)
+{
+    return cJSON_IsNumber(v) && v->valueint >= 1 && v->valueint <= 5 && v->valuedouble == v->valueint;
+}
+
 // ---- /api/brush POST : {"brushing":bool, "mode":0..5, "strength":1..5} — acts like the user on the brush ----
 static esp_err_t h_brush(httpd_req_t *r)
 {
@@ -388,11 +396,21 @@ static esp_err_t h_brush(httpd_req_t *r)
         return ESP_OK;
     }
     cJSON *quick = cJSON_GetObjectItem(in, "quick_start");
+    cJSON *expected = cJSON_GetObjectItem(in, "quick_strength");
     cJSON *brushing = cJSON_GetObjectItem(in, "brushing");
+    uint8_t strength = 0;
     if (cJSON_IsBool(quick) && !cJSON_IsFalse(brushing)) {
         hal_lock();
         bool changed = g_oem.quick_start != cJSON_IsTrue(quick);
+        bool active = g_oem.session_active;
+        strength = g_oem.quick_strength;
         hal_unlock();
+        if (cJSON_IsTrue(quick) && expected) {
+            if (!valid_quick_strength(expected) || (!active && expected->valueint != strength))
+                changed = true;
+            else
+                strength = (uint8_t)expected->valueint;
+        }
         if (changed) {
             cJSON_Delete(in);
             httpd_resp_set_status(r, "409 Conflict");
@@ -407,7 +425,7 @@ static esp_err_t h_brush(httpd_req_t *r)
         oem_remote_strength((uint8_t)v->valuedouble);
     if (cJSON_IsBool(brushing)) {
         if (cJSON_IsTrue(brushing) && cJSON_IsTrue(quick))
-            oem_remote_quick_start();
+            oem_remote_quick_start(strength);
         else
             oem_remote_brushing(cJSON_IsTrue(brushing));
     }
@@ -594,6 +612,7 @@ static esp_err_t h_config_get(httpd_req_t *r)
     app_config_t c; config_load(&c);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "quick_start", c.quick_start);
+    cJSON_AddNumberToObject(o, "quick_strength", c.quick_strength);
     cJSON_AddStringToObject(o, "wifi_ssid", c.wifi_ssid);
     cJSON_AddBoolToObject(o, "mqtt_enabled", c.mqtt_enabled);
     cJSON_AddStringToObject(o, "mqtt_host", c.mqtt_host);
@@ -627,11 +646,11 @@ static void cpy_pass(cJSON *o, const char *k, char *dst, size_t n)
     if (cJSON_IsString(v) && v->valuestring && v->valuestring[0]) strlcpy(dst, v->valuestring, n);
 }
 
-static void apply_quick_start(bool enabled)
+static void apply_quick_start(const app_config_t *c)
 {
     if (!brush_app_running()) return;
     hal_lock();
-    oem_set_quick_start(enabled);
+    oem_set_quick_start(c->quick_start, c->quick_strength);
     hal_unlock();
 }
 
@@ -682,17 +701,25 @@ static esp_err_t h_config_post(httpd_req_t *r)
         httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "quick_start must be a boolean");
         return ESP_OK;
     }
-    if (quick && cJSON_GetArraySize(in) == 1) {
-        bool enabled = cJSON_IsTrue(quick);
+    cJSON *strength = cJSON_GetObjectItem(in, "quick_strength");
+    if (strength && !valid_quick_strength(strength)) {
         cJSON_Delete(in);
-        net_activity();
-        bool ok = config_save_quick_start(enabled);
-        if (ok) apply_quick_start(enabled);
-        httpd_resp_set_type(r, "application/json");
-        return httpd_resp_sendstr(r, ok ? "{\"saved\":true}" : "{\"saved\":false}");
+        httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "quick_strength must be an integer from 1 to 5");
+        return ESP_OK;
     }
     app_config_t c; config_load(&c);
     bool quick_start = quick ? cJSON_IsTrue(quick) : c.quick_start;
+    uint8_t quick_strength = strength ? (uint8_t)strength->valueint : c.quick_strength;
+    if ((quick || strength) && cJSON_GetArraySize(in) == (quick != NULL) + (strength != NULL)) {
+        c.quick_start = quick_start;
+        c.quick_strength = quick_strength;
+        cJSON_Delete(in);
+        net_activity();
+        bool ok = config_save_quick_start(&c);
+        if (ok) apply_quick_start(&c);
+        httpd_resp_set_type(r, "application/json");
+        return httpd_resp_sendstr(r, ok ? "{\"saved\":true}" : "{\"saved\":false}");
+    }
     char old_ssid[33]; strlcpy(old_ssid, c.wifi_ssid, sizeof(old_ssid));
     char old_pass[65]; strlcpy(old_pass, c.wifi_pass, sizeof(old_pass));
     char old_tz[sizeof(c.tz)]; strlcpy(old_tz, c.tz, sizeof(old_tz));
@@ -753,10 +780,13 @@ static esp_err_t h_config_post(httpd_req_t *r)
         wifi_changed = false;
     }
 
-    if (pass_ok) c.quick_start = quick_start;
+    if (pass_ok) {
+        c.quick_start = quick_start;
+        c.quick_strength = quick_strength;
+    }
     bool ok = config_save(&c);
     // apply live
-    if (ok && pass_ok) apply_quick_start(c.quick_start);
+    if (ok && pass_ok) apply_quick_start(&c);
     mqtt_ha_restart(&c);
     if (wifi_changed && c.wifi_ssid[0]) wifi_mgr_apply_sta(&c);
 

@@ -1174,7 +1174,7 @@ static void draw_quick_start(void)
     }
     draw_label(START, sizeof START, UI_W / 2 - sizeof START, 73, 0xffff);
     draw_label(INTENSIV, sizeof INTENSIV, UI_W / 2 - sizeof INTENSIV, 96, mint);
-    draw_digit((UI_W - DIG_W) / 2, 119, 5);
+    draw_digit((UI_W - DIG_W) / 2, 119, g_oem.quick_strength);
 }
 
 // Draws when the screen was (re)selected or an element of its list is dirty, like

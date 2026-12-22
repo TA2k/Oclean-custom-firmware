@@ -8,14 +8,16 @@ the stock image; the specs are in `re/spec/`.
 
 ## One-press start
 
-By default, one short press starts **Intensive at level 5** without a menu.
+One short press starts **Intensive** without a menu. In **Brush Config**, enable
+**One-press start**, choose **Intensity** (1–5, default 5) and click **Save**.
+The handle shows the new level for the next session. A paused session keeps its level.
+
 The battery percentage appears on the start screen and above the brushing
 timer until it reaches **0:03**. The battery icon turns orange at 10% or less.
 Press again to pause or resume. Even a brief press can start brushing from deep sleep.
 
-To restore mode and intensity selection, open **Brush Config**, uncheck
-**One-press start** and click **Save**. The setting survives restarts and
-leaves the current session and MQTT selection unchanged.
+Uncheck **One-press start** and save to restore the menus. The preset survives
+restarts and stays separate from the manual and MQTT settings.
 
 ## Status
 
@@ -54,7 +56,7 @@ Set the time zone in **Settings**. The clock page stays blank without weather da
 </tr>
 <tr>
 <td><img src="docs/web-firmware.png" alt="Firmware tab"><br><b>Firmware</b> — over-the-air update; the brush shows the OEM update screens while it flashes.</td>
-<td><img src="docs/web-brush-config.png" alt="Brush Config with One-press start enabled"><br><b>Brush Config</b> saves the start behaviour independently of Wi-Fi and MQTT settings.</td>
+<td><img src="docs/web-brush-config.png" alt="Brush Config with one-press intensity 3 selected"><br><b>Brush Config</b> sets the one-press intensity from 1 to 5.</td>
 </tr>
 </table>
 

@@ -4,7 +4,7 @@ function render(j){
   const options = $("#brushOptions");
   options.hidden = options.disabled = quickStart !== false;
   $("#brushStart").disabled = j.safe_mode || quickStart === undefined;
-  $("#brushStart").textContent = m.paused === "ON" ? "Resume" : quickStart ? "Start Intensive · 5" : "Start brushing";
+  $("#brushStart").textContent = m.paused === "ON" ? "Resume" : quickStart ? "Start Intensive · " + quickStrength : "Start brushing";
   const st = m.brushing==="ON" ? `brushing ${m.session_secs}/${m.session_total} s` : m.paused==="ON" ? "paused" : m.asleep==="ON" ? "screen off" : `idle (screen ${m.screen})`;
   $("#brushState").textContent = quickStart && m.brushing !== "ON" && m.paused !== "ON"
     ? st : st + ` · mode ${m.mode} · intensity ${m.strength}`;
@@ -34,7 +34,7 @@ async function brushCmd(body){
   catch(e){ $("#brushMsg").textContent = "failed"; }
   setTimeout(() => { if (activeTab === "brush") refresh(); }, 800);
 }
-$("#brushStart").onclick = () => brushCmd({brushing:true, quick_start:quickStart});
+$("#brushStart").onclick = () => brushCmd({brushing:true, quick_start:quickStart, quick_strength:quickStrength});
 $("#brushStop").onclick = () => brushCmd({brushing:false});
 $("#brushForm").onsubmit = (e) => { e.preventDefault(); if (quickStart) return; const f = e.target;
   brushCmd({mode:Number(f.elements.mode.value), strength:Number(f.elements.strength.value), quick_start:false}); };

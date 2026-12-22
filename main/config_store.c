@@ -14,6 +14,7 @@ void config_defaults(app_config_t *o)
 #ifdef CONFIG_OCLEAN_QUICK_START
     o->quick_start = true;
 #endif
+    o->quick_strength = 5;
     o->mqtt_enabled = false;
     o->mqtt_port = 1883;
     o->mqtt_tls = false;
@@ -50,8 +51,15 @@ void config_load(app_config_t *o)
     get_str(h, "dev_name", o->device_name, sizeof(o->device_name));
     get_str(h, "tz", o->tz, sizeof(o->tz));
 
-    uint8_t quick, en = o->mqtt_enabled, tls = o->mqtt_tls;
-    if (nvs_get_u8(h, "quick_start", &quick) == ESP_OK) o->quick_start = quick == 1;
+    uint8_t preset[2], legacy;
+    size_t size = sizeof preset;
+    if (nvs_get_blob(h, "quick_preset", preset, &size) == ESP_OK && size == sizeof preset) {
+        o->quick_start = preset[0] == 1;
+        if (preset[1] >= 1 && preset[1] <= 5) o->quick_strength = preset[1];
+    } else if (nvs_get_u8(h, "quick_start", &legacy) == ESP_OK) {
+        o->quick_start = legacy == 1;
+    }
+    uint8_t en = o->mqtt_enabled, tls = o->mqtt_tls;
     nvs_get_u8(h, "mqtt_en", &en);  o->mqtt_enabled = en;
     nvs_get_u8(h, "mqtt_tls", &tls); o->mqtt_tls = tls;
     nvs_get_u16(h, "mqtt_port", &o->mqtt_port);
@@ -61,11 +69,18 @@ void config_load(app_config_t *o)
              o->mqtt_enabled ? "on" : "off", o->mqtt_host, o->mqtt_port);
 }
 
-bool config_save_quick_start(bool enabled)
+static bool store_quick_start(nvs_handle_t h, const app_config_t *c)
+{
+    if (c->quick_strength < 1 || c->quick_strength > 5) return false;
+    const uint8_t preset[] = { c->quick_start, c->quick_strength };
+    return nvs_set_blob(h, "quick_preset", preset, sizeof preset) == ESP_OK;
+}
+
+bool config_save_quick_start(const app_config_t *c)
 {
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return false;
-    bool ok = nvs_set_u8(h, "quick_start", enabled) == ESP_OK && nvs_commit(h) == ESP_OK;
+    bool ok = store_quick_start(h, c) && nvs_commit(h) == ESP_OK;
     nvs_close(h);
     return ok;
 }
@@ -88,7 +103,7 @@ bool config_save(const app_config_t *c)
     ok &= nvs_set_u8(h, "mqtt_tls", c->mqtt_tls) == ESP_OK;
     ok &= nvs_set_u16(h, "mqtt_port", c->mqtt_port) == ESP_OK;
     ok &= nvs_set_u16(h, "pub_int", c->publish_interval_s) == ESP_OK;
-    if (ok) ok = nvs_set_u8(h, "quick_start", c->quick_start) == ESP_OK;
+    if (ok) ok = store_quick_start(h, c);
     if (ok) ok &= nvs_commit(h) == ESP_OK;
     nvs_close(h);
     ESP_LOGI(TAG, "config save %s", ok ? "ok" : "FAILED");

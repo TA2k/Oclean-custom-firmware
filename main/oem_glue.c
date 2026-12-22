@@ -550,7 +550,7 @@ bool brush_app_start(const app_config_t *cfg)
     oem_led_init();                          // LEDC, everything dark
     hw_display_init();                       // bus only; the panel is initialised by hal_lcd_init()
     if (!ui_res_init()) ESP_LOGW(TAG, "no OEM pictures: the screens will be black");
-    oem_set_quick_start(cfg && cfg->quick_start);
+    if (cfg) oem_set_quick_start(cfg->quick_start, cfg->quick_strength);
     oem_button_init(s_wake_cause);
     oem_motor_init();
     // The stream task above the web server and the MQTT client (see MOTOR_PRIO). Done
